@@ -81,6 +81,13 @@ namespace Netch.Forms
             TUNTAPNetmaskTextBox = new TextBox();
             TUNTAPGatewayLabel = new Label();
             TUNTAPGatewayTextBox = new TextBox();
+            EnableIPv6CheckBox = new CheckBox();
+            TUNTAPIPv6AddressLabel = new Label();
+            TUNTAPIPv6AddressTextBox = new TextBox();
+            TUNTAPIPv6GatewayLabel = new Label();
+            TUNTAPIPv6GatewayTextBox = new TextBox();
+            TUNTAPIPv6PrefixLabel = new Label();
+            TUNTAPIPv6PrefixTextBox = new TextBox();
             TUNTAPDNSLabel = new Label();
             TUNTAPDNSTextBox = new TextBox();
             UseCustomDNSCheckBox = new CheckBox();
@@ -624,20 +631,27 @@ namespace Netch.Forms
             WinTUNGroupBox.Controls.Add(TUNTAPNetmaskTextBox);
             WinTUNGroupBox.Controls.Add(TUNTAPGatewayLabel);
             WinTUNGroupBox.Controls.Add(TUNTAPGatewayTextBox);
+            WinTUNGroupBox.Controls.Add(EnableIPv6CheckBox);
+            WinTUNGroupBox.Controls.Add(TUNTAPIPv6AddressLabel);
+            WinTUNGroupBox.Controls.Add(TUNTAPIPv6AddressTextBox);
+            WinTUNGroupBox.Controls.Add(TUNTAPIPv6GatewayLabel);
+            WinTUNGroupBox.Controls.Add(TUNTAPIPv6GatewayTextBox);
+            WinTUNGroupBox.Controls.Add(TUNTAPIPv6PrefixLabel);
+            WinTUNGroupBox.Controls.Add(TUNTAPIPv6PrefixTextBox);
             WinTUNGroupBox.Controls.Add(TUNTAPDNSLabel);
             WinTUNGroupBox.Controls.Add(TUNTAPDNSTextBox);
             WinTUNGroupBox.Controls.Add(UseCustomDNSCheckBox);
             WinTUNGroupBox.Controls.Add(ProxyDNSCheckBox);
             WinTUNGroupBox.Location = new Point(6, 6);
             WinTUNGroupBox.Name = "WinTUNGroupBox";
-            WinTUNGroupBox.Size = new Size(450, 175);
+            WinTUNGroupBox.Size = new Size(450, 250);
             WinTUNGroupBox.TabIndex = 0;
             WinTUNGroupBox.TabStop = false;
             // 
             // TUNTAPAddressLabel
             // 
             TUNTAPAddressLabel.AutoSize = true;
-            TUNTAPAddressLabel.Location = new Point(9, 25);
+            TUNTAPAddressLabel.Location = new Point(9, 19);
             TUNTAPAddressLabel.Name = "TUNTAPAddressLabel";
             TUNTAPAddressLabel.Size = new Size(56, 17);
             TUNTAPAddressLabel.TabIndex = 0;
@@ -645,7 +659,7 @@ namespace Netch.Forms
             // 
             // TUNTAPAddressTextBox
             // 
-            TUNTAPAddressTextBox.Location = new Point(120, 22);
+            TUNTAPAddressTextBox.Location = new Point(120, 16);
             TUNTAPAddressTextBox.Name = "TUNTAPAddressTextBox";
             TUNTAPAddressTextBox.Size = new Size(294, 23);
             TUNTAPAddressTextBox.TabIndex = 1;
@@ -654,7 +668,7 @@ namespace Netch.Forms
             // TUNTAPNetmaskLabel
             // 
             TUNTAPNetmaskLabel.AutoSize = true;
-            TUNTAPNetmaskLabel.Location = new Point(9, 54);
+            TUNTAPNetmaskLabel.Location = new Point(9, 45);
             TUNTAPNetmaskLabel.Name = "TUNTAPNetmaskLabel";
             TUNTAPNetmaskLabel.Size = new Size(60, 17);
             TUNTAPNetmaskLabel.TabIndex = 2;
@@ -662,7 +676,7 @@ namespace Netch.Forms
             // 
             // TUNTAPNetmaskTextBox
             // 
-            TUNTAPNetmaskTextBox.Location = new Point(120, 51);
+            TUNTAPNetmaskTextBox.Location = new Point(120, 42);
             TUNTAPNetmaskTextBox.Name = "TUNTAPNetmaskTextBox";
             TUNTAPNetmaskTextBox.Size = new Size(294, 23);
             TUNTAPNetmaskTextBox.TabIndex = 3;
@@ -671,7 +685,7 @@ namespace Netch.Forms
             // TUNTAPGatewayLabel
             // 
             TUNTAPGatewayLabel.AutoSize = true;
-            TUNTAPGatewayLabel.Location = new Point(9, 83);
+            TUNTAPGatewayLabel.Location = new Point(9, 71);
             TUNTAPGatewayLabel.Name = "TUNTAPGatewayLabel";
             TUNTAPGatewayLabel.Size = new Size(57, 17);
             TUNTAPGatewayLabel.TabIndex = 4;
@@ -679,16 +693,77 @@ namespace Netch.Forms
             // 
             // TUNTAPGatewayTextBox
             // 
-            TUNTAPGatewayTextBox.Location = new Point(120, 80);
+            TUNTAPGatewayTextBox.Location = new Point(120, 68);
             TUNTAPGatewayTextBox.Name = "TUNTAPGatewayTextBox";
             TUNTAPGatewayTextBox.Size = new Size(294, 23);
             TUNTAPGatewayTextBox.TabIndex = 5;
             TUNTAPGatewayTextBox.TextAlign = HorizontalAlignment.Center;
             // 
+            // EnableIPv6CheckBox
+            //
+            EnableIPv6CheckBox.AutoSize = true;
+            EnableIPv6CheckBox.Location = new Point(10, 94);
+            EnableIPv6CheckBox.Name = "EnableIPv6CheckBox";
+            EnableIPv6CheckBox.Size = new Size(103, 21);
+            EnableIPv6CheckBox.TabIndex = 6;
+            EnableIPv6CheckBox.Text = "Enable IPv6";
+            EnableIPv6CheckBox.UseVisualStyleBackColor = true;
+            //
+            // TUNTAPIPv6AddressLabel
+            //
+            TUNTAPIPv6AddressLabel.AutoSize = true;
+            TUNTAPIPv6AddressLabel.Location = new Point(9, 122);
+            TUNTAPIPv6AddressLabel.Name = "TUNTAPIPv6AddressLabel";
+            TUNTAPIPv6AddressLabel.Size = new Size(80, 17);
+            TUNTAPIPv6AddressLabel.TabIndex = 7;
+            TUNTAPIPv6AddressLabel.Text = "IPv6 Address";
+            //
+            // TUNTAPIPv6AddressTextBox
+            //
+            TUNTAPIPv6AddressTextBox.Location = new Point(120, 119);
+            TUNTAPIPv6AddressTextBox.Name = "TUNTAPIPv6AddressTextBox";
+            TUNTAPIPv6AddressTextBox.Size = new Size(294, 23);
+            TUNTAPIPv6AddressTextBox.TabIndex = 8;
+            TUNTAPIPv6AddressTextBox.TextAlign = HorizontalAlignment.Center;
+            //
+            // TUNTAPIPv6GatewayLabel
+            //
+            TUNTAPIPv6GatewayLabel.AutoSize = true;
+            TUNTAPIPv6GatewayLabel.Location = new Point(9, 148);
+            TUNTAPIPv6GatewayLabel.Name = "TUNTAPIPv6GatewayLabel";
+            TUNTAPIPv6GatewayLabel.Size = new Size(81, 17);
+            TUNTAPIPv6GatewayLabel.TabIndex = 9;
+            TUNTAPIPv6GatewayLabel.Text = "IPv6 Gateway";
+            //
+            // TUNTAPIPv6GatewayTextBox
+            //
+            TUNTAPIPv6GatewayTextBox.Location = new Point(120, 145);
+            TUNTAPIPv6GatewayTextBox.Name = "TUNTAPIPv6GatewayTextBox";
+            TUNTAPIPv6GatewayTextBox.Size = new Size(294, 23);
+            TUNTAPIPv6GatewayTextBox.TabIndex = 10;
+            TUNTAPIPv6GatewayTextBox.TextAlign = HorizontalAlignment.Center;
+            //
+            // TUNTAPIPv6PrefixLabel
+            //
+            TUNTAPIPv6PrefixLabel.AutoSize = true;
+            TUNTAPIPv6PrefixLabel.Location = new Point(9, 174);
+            TUNTAPIPv6PrefixLabel.Name = "TUNTAPIPv6PrefixLabel";
+            TUNTAPIPv6PrefixLabel.Size = new Size(84, 17);
+            TUNTAPIPv6PrefixLabel.TabIndex = 11;
+            TUNTAPIPv6PrefixLabel.Text = "IPv6 Prefix";
+            //
+            // TUNTAPIPv6PrefixTextBox
+            //
+            TUNTAPIPv6PrefixTextBox.Location = new Point(120, 171);
+            TUNTAPIPv6PrefixTextBox.Name = "TUNTAPIPv6PrefixTextBox";
+            TUNTAPIPv6PrefixTextBox.Size = new Size(294, 23);
+            TUNTAPIPv6PrefixTextBox.TabIndex = 12;
+            TUNTAPIPv6PrefixTextBox.TextAlign = HorizontalAlignment.Center;
+            //
             // TUNTAPDNSLabel
-            // 
+            //
             TUNTAPDNSLabel.AutoSize = true;
-            TUNTAPDNSLabel.Location = new Point(9, 112);
+            TUNTAPDNSLabel.Location = new Point(9, 200);
             TUNTAPDNSLabel.Name = "TUNTAPDNSLabel";
             TUNTAPDNSLabel.Size = new Size(34, 17);
             TUNTAPDNSLabel.TabIndex = 6;
@@ -697,7 +772,7 @@ namespace Netch.Forms
             // TUNTAPDNSTextBox
             // 
             TUNTAPDNSTextBox.DataBindings.Add(new Binding("Enabled", UseCustomDNSCheckBox, "Checked", true));
-            TUNTAPDNSTextBox.Location = new Point(120, 110);
+            TUNTAPDNSTextBox.Location = new Point(120, 197);
             TUNTAPDNSTextBox.Name = "TUNTAPDNSTextBox";
             TUNTAPDNSTextBox.Size = new Size(294, 23);
             TUNTAPDNSTextBox.TabIndex = 7;
@@ -706,7 +781,7 @@ namespace Netch.Forms
             // UseCustomDNSCheckBox
             // 
             UseCustomDNSCheckBox.AutoSize = true;
-            UseCustomDNSCheckBox.Location = new Point(10, 139);
+            UseCustomDNSCheckBox.Location = new Point(10, 224);
             UseCustomDNSCheckBox.Name = "UseCustomDNSCheckBox";
             UseCustomDNSCheckBox.Size = new Size(125, 21);
             UseCustomDNSCheckBox.TabIndex = 8;
@@ -718,7 +793,7 @@ namespace Netch.Forms
             // 
             ProxyDNSCheckBox.AutoSize = true;
             ProxyDNSCheckBox.DataBindings.Add(new Binding("Visible", UseCustomDNSCheckBox, "Checked", true));
-            ProxyDNSCheckBox.Location = new Point(175, 139);
+            ProxyDNSCheckBox.Location = new Point(175, 224);
             ProxyDNSCheckBox.Name = "ProxyDNSCheckBox";
             ProxyDNSCheckBox.Size = new Size(89, 21);
             ProxyDNSCheckBox.TabIndex = 9;
@@ -727,7 +802,7 @@ namespace Netch.Forms
             // 
             // GlobalBypassIPsButton
             // 
-            GlobalBypassIPsButton.Location = new Point(6, 199);
+            GlobalBypassIPsButton.Location = new Point(6, 264);
             GlobalBypassIPsButton.Name = "GlobalBypassIPsButton";
             GlobalBypassIPsButton.Size = new Size(128, 23);
             GlobalBypassIPsButton.TabIndex = 1;
@@ -1376,6 +1451,13 @@ namespace Netch.Forms
         private System.Windows.Forms.TextBox TUNTAPDNSTextBox;
         private System.Windows.Forms.Label TUNTAPGatewayLabel;
         private System.Windows.Forms.TextBox TUNTAPGatewayTextBox;
+        private System.Windows.Forms.CheckBox EnableIPv6CheckBox;
+        private System.Windows.Forms.Label TUNTAPIPv6AddressLabel;
+        private System.Windows.Forms.TextBox TUNTAPIPv6AddressTextBox;
+        private System.Windows.Forms.Label TUNTAPIPv6GatewayLabel;
+        private System.Windows.Forms.TextBox TUNTAPIPv6GatewayTextBox;
+        private System.Windows.Forms.Label TUNTAPIPv6PrefixLabel;
+        private System.Windows.Forms.TextBox TUNTAPIPv6PrefixTextBox;
         private System.Windows.Forms.Label TUNTAPNetmaskLabel;
         private System.Windows.Forms.TextBox TUNTAPNetmaskTextBox;
         private System.Windows.Forms.Label TUNTAPAddressLabel;

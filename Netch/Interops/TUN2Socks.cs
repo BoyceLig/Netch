@@ -1,6 +1,7 @@
 ﻿using Microsoft.Win32;
 using System.Diagnostics;
 using System.Text;
+using Netch.Utils;
 using Windows.Win32;
 
 namespace Netch.Interops
@@ -8,20 +9,46 @@ namespace Netch.Interops
     public static class TUN2Socks
     {
         private static Process? _process;
+        private static Task? _outputTask;
 
-        public static bool Init(string interfaceName, string proxyHost, int proxyPort, string? username = null, string? password = null)
+        public static async Task<bool> InitAsync(string interfaceName, string proxyHost, int proxyPort, string? username = null, string? password = null)
         {
             Log.Verbose("[tun2socks] init 开始");
-            if (_process != null && !_process.HasExited)
+            if (_process != null)
             {
-                Log.Warning("[tun2socks] 已经在运行了");
-                return false;
+                try
+                {
+                    if (!_process.HasExited)
+                    {
+                        Log.Warning("[tun2socks] 已经在运行了");
+                        return false;
+                    }
+                }
+                catch (InvalidOperationException)
+                {
+                    // Process.Start failed previously, so the Process object has no associated process.
+                }
+
+                try
+                {
+                    if (_outputTask != null)
+                        await _outputTask.WaitAsync(TimeSpan.FromSeconds(5));
+                }
+                catch (Exception e)
+                {
+                    Log.Warning(e, "[tun2socks] Previous process output reader did not finish cleanly");
+                }
+
+                _process.Dispose();
+                _process = null;
+                _outputTask = null;
             }
 
+            Process? process = null;
             try
             {
                 var args = BuildArgs(interfaceName, proxyHost, proxyPort, username, password);
-                Log.Verbose($"[tun2socks] Args: {args}");
+                Log.Verbose("[tun2socks] Proxy arguments prepared");
                 var processPath = Path.Combine(Global.NetchDir, Constants.TUN2SocksFile);
                 Log.Verbose($"[tun2socks] Path: {processPath}");
 
@@ -38,33 +65,66 @@ namespace Netch.Interops
                     StandardOutputEncoding = Encoding.UTF8
                 };
 
-                _process = new Process()
+                process = new Process()
                 {
                     StartInfo = info,
                     EnableRaisingEvents = true
                 };
 
-                if (_process.Start())
+                if (process.Start())
                 {
                     Log.Verbose("[tun2socks] 启动成功，正在创建虚拟网卡。");
                 }
                 else
                 {
                     Log.Error("[tun2socks] 启动失败。");
+                    process.Dispose();
+                    return false;
                 }
 
-                _process.StandardInput.AutoFlush = true;
+                _process = process;
+                process.StandardInput.AutoFlush = true;
 
-                Global.Job.AddProcess(_process);
+                Global.Job.AddProcess(process);
+                ProcessTuning.Boost(process, "tun2socks");
 
-                // 可选：异步读取输出
-                _ = Task.Run(async () => ReadOutputAsync(_process));
+                _outputTask = ReadOutputAsync(process);
 
                 return true;
             }
             catch (Exception e)
             {
                 Log.Error(e, $"[tun2socks] 尝试启动失败");
+                if (process != null)
+                {
+                    try
+                    {
+                        if (process.Id > 0 && !process.HasExited)
+                        {
+                            process.Kill();
+                            await process.WaitForExitAsync().WaitAsync(TimeSpan.FromSeconds(5));
+                        }
+                    }
+                    catch (Exception stopException)
+                    {
+                        Log.Warning(stopException, "[tun2socks] Failed to stop process after initialization error");
+                    }
+
+                    try
+                    {
+                        if (_outputTask != null)
+                            await _outputTask.WaitAsync(TimeSpan.FromSeconds(5));
+                    }
+                    catch (Exception outputException)
+                    {
+                        Log.Warning(outputException, "[tun2socks] Failed to drain process output after initialization error");
+                    }
+
+                    process.Dispose();
+                }
+
+                _process = null;
+                _outputTask = null;
                 return false;
             }
 
@@ -76,15 +136,37 @@ namespace Netch.Interops
         /// <returns></returns>
         public static async Task<bool> FreeAsync()
         {
-            bool isSuccess;
+            var process = _process;
+            var isSuccess = true;
             try
             {
-                if (_process != null && !_process.HasExited)
+                if (process != null)
                 {
-                    //SendCtrlC(_process);
-                    _process.Kill();
-                    await _process.WaitForExitAsync();
-                    Log.Warning("[tun2socks] 已退出");
+                    try
+                    {
+                        if (!process.HasExited)
+                        {
+                            process.Kill();
+                            await process.WaitForExitAsync().WaitAsync(TimeSpan.FromSeconds(5));
+                            Log.Warning("[tun2socks] 已退出");
+                        }
+                    }
+                    catch (InvalidOperationException)
+                    {
+                        // Process.Start failed and there is no associated process to stop.
+                    }
+
+                    if (_outputTask != null)
+                    {
+                        try
+                        {
+                            await _outputTask.WaitAsync(TimeSpan.FromSeconds(5));
+                        }
+                        catch (Exception e)
+                        {
+                            Log.Warning(e, "[tun2socks] Output reader did not finish cleanly");
+                        }
+                    }
                 }
             }
             catch (Exception e)
@@ -94,11 +176,14 @@ namespace Netch.Interops
             }
             finally
             {
-                // 释放进程资源
-                _process?.Dispose();
-                _process = null;
-                isSuccess = true;
+                process?.Dispose();
+                if (ReferenceEquals(_process, process))
+                {
+                    _process = null;
+                    _outputTask = null;
+                }
             }
+
             return isSuccess;
         }
 
@@ -167,9 +252,11 @@ namespace Netch.Interops
             sb.Append("-proxy socks5://");
             if (!string.IsNullOrEmpty(username))
             {
-                sb.Append($"{username}:{password}@");
+                var escapedUsername = Uri.EscapeDataString(username);
+                var escapedPassword = Uri.EscapeDataString(password ?? string.Empty);
+                sb.Append($"{escapedUsername}:{escapedPassword}@");
             }
-            sb.Append($"{host}:{port} ");
+            sb.Append($"{ProxyUri.Host(host)}:{port} ");
 
             sb.Append("-mtu 1500 ");
 
@@ -181,39 +268,75 @@ namespace Netch.Interops
         private static async Task ReadOutputAsync(Process p)
         {
             string logPath = Path.Combine(Global.NetchDir, "logging", "tun2socks.log");
-            await using var _logFileStream = new FileStream(logPath, FileMode.Create, FileAccess.Write, FileShare.Read, 4096, true);
-            await using var _logStreamWriter = new StreamWriter(_logFileStream, Encoding.UTF8) { AutoFlush = true };
+            FileStream? logFileStream = null;
+            StreamWriter? logStreamWriter = null;
+            using var writerLock = new SemaphoreSlim(1, 1);
 
-            Task ReadStreamAsync(StreamReader reader, Action<string> logAction)
+            try
             {
-                var prefix = "tun2socks";
-                return Task.Run(async () =>
+                Directory.CreateDirectory(Path.GetDirectoryName(logPath) ?? Global.NetchDir);
+                logFileStream = new FileStream(logPath, FileMode.Create, FileAccess.Write, FileShare.Read, 4096, true);
+                logStreamWriter = new StreamWriter(logFileStream, Encoding.UTF8) { AutoFlush = true };
+            }
+            catch (Exception e)
+            {
+                if (logFileStream != null)
+                    await logFileStream.DisposeAsync();
+                logFileStream = null;
+                Log.Warning(e, "[tun2socks] Failed to open process log file {LogPath}; output will use application logging", logPath);
+            }
+
+            async Task ReadStreamAsync(StreamReader reader)
+            {
+                try
                 {
                     string? line;
-                    try
+                    while ((line = await reader.ReadLineAsync()) != null)
                     {
-                        while ((line = await reader.ReadLineAsync()) != null)
+                        Log.Verbose("[tun2socks] {Output}", line);
+                        if (logStreamWriter == null)
+                            continue;
+
+                        await writerLock.WaitAsync();
+                        try
                         {
-                            await _logStreamWriter.WriteLineAsync($"[{prefix}] {line}");
-                            //logAction?.Invoke($"[{prefix}] {line}");
+                            await logStreamWriter.WriteLineAsync($"[tun2socks] {line}");
+                        }
+                        finally
+                        {
+                            writerLock.Release();
                         }
                     }
-                    catch (Exception ex)
-                    {
-                        await _logStreamWriter.WriteLineAsync($"[{prefix}] Stream read exception: {ex}");
-                        Log.Error(ex.ToString());
-                    }
-                });
+                }
+                catch (Exception e)
+                {
+                    Log.Warning(e, "[tun2socks] Failed to read process output stream");
+                }
             }
-            var stdoutTask = ReadStreamAsync(p.StandardOutput, Log.Verbose);
-            var stderrTask = ReadStreamAsync(p.StandardError, Log.Verbose);
 
-            await Task.WhenAll(stdoutTask, stderrTask);
-
-            await _logStreamWriter.WriteLineAsync("[tun2socks] Process exited.");
-
-            await _logStreamWriter.DisposeAsync();
-            await _logFileStream.DisposeAsync();
+            try
+            {
+                await Task.WhenAll(ReadStreamAsync(p.StandardOutput), ReadStreamAsync(p.StandardError));
+                if (logStreamWriter != null)
+                {
+                    await writerLock.WaitAsync();
+                    try
+                    {
+                        await logStreamWriter.WriteLineAsync("[tun2socks] Process exited.");
+                    }
+                    finally
+                    {
+                        writerLock.Release();
+                    }
+                }
+            }
+            finally
+            {
+                if (logStreamWriter != null)
+                    await logStreamWriter.DisposeAsync();
+                else if (logFileStream != null)
+                    await logFileStream.DisposeAsync();
+            }
         }
 
         #region 注册表操作
@@ -251,7 +374,8 @@ namespace Netch.Interops
                             // 读取配置名称
                             var profileName = profileKey.GetValue(profileKeyName) as string;
 
-                            if (string.IsNullOrEmpty(profileName) || profileName.Contains(name))
+                            if (!string.IsNullOrWhiteSpace(profileName) &&
+                                string.Equals(profileName, name, StringComparison.OrdinalIgnoreCase))
                             {
                                 try
                                 {

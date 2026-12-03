@@ -3,7 +3,9 @@ using System.Management;
 using System.Net;
 using System.Net.NetworkInformation;
 using System.Net.Sockets;
+using System.Text;
 using Windows.Win32;
+using Netch.Interops;
 using Netch.Models;
 
 namespace Netch.Utils;
@@ -19,7 +21,11 @@ public static class NetworkInterfaceUtils
                 ipAddress = "114.114.114.114";
                 break;
             case AddressFamily.InterNetworkV6:
-                throw new NotImplementedException();
+                var gateway = new StringBuilder(46);
+                if (!RouteHelper.GetBestRouteTemplate(addressFamily, "2001:4860:4860::8888", gateway, (uint)gateway.Capacity, out var index))
+                    throw new MessageException("GetBestRoute IPv6 搜索失败");
+
+                return Get((int)index, addressFamily);
             default:
                 throw new InvalidOperationException();
         }
@@ -30,9 +36,17 @@ public static class NetworkInterfaceUtils
         return Get((int)route.dwForwardIfIndex);
     }
 
-    public static NetworkInterface Get(int interfaceIndex)
+    public static NetworkInterface Get(int interfaceIndex, AddressFamily addressFamily = AddressFamily.InterNetwork)
     {
-        return NetworkInterface.GetAllNetworkInterfaces().First(n => n.GetIndex() == interfaceIndex);
+        var component = addressFamily switch
+        {
+            AddressFamily.InterNetwork => NetworkInterfaceComponent.IPv4,
+            AddressFamily.InterNetworkV6 => NetworkInterfaceComponent.IPv6,
+            _ => throw new ArgumentOutOfRangeException(nameof(addressFamily))
+        };
+
+        return NetworkInterface.GetAllNetworkInterfaces()
+            .First(n => n.Supports(component) && n.GetIndex(addressFamily) == interfaceIndex);
     }
 
     public static NetworkInterface Get(Func<NetworkInterface, bool> expression)
@@ -40,24 +54,63 @@ public static class NetworkInterfaceUtils
         return NetworkInterface.GetAllNetworkInterfaces().First(expression);
     }
 
-    public static void SetInterfaceMetric(int interfaceIndex, int? metric = null)
+    public static void SetInterfaceMetric(int interfaceIndex, int? metric = null, AddressFamily addressFamily = AddressFamily.InterNetwork)
     {
-        var arguments = $"interface ip set interface {interfaceIndex} ";
+        var family = addressFamily == AddressFamily.InterNetworkV6 ? "ipv6" : "ip";
+        var arguments = $"interface {family} set interface {interfaceIndex} ";
         if (metric != null)
             arguments += $"metric={metric} ";
 
-        Process.Start(new ProcessStartInfo("netsh.exe", arguments)
+        using var process = Process.Start(new ProcessStartInfo("netsh.exe", arguments)
         {
             UseShellExecute = false,
             Verb = "runas"
-        })!.WaitForExit();
+        }) ?? throw new InvalidOperationException("Failed to start netsh.exe.");
+
+        if (process.WaitForExit(10_000))
+        {
+            if (process.ExitCode != 0)
+                throw new InvalidOperationException($"netsh.exe failed with exit code {process.ExitCode}.");
+
+            return;
+        }
+
+        try
+        {
+            process.Kill();
+        }
+        finally
+        {
+            process.WaitForExit(5_000);
+        }
+
+        throw new TimeoutException("netsh.exe did not finish within 10 seconds.");
     }
 }
 
 public static class NetworkInterfaceExtension
 {
-    public static int GetIndex(this NetworkInterface ni)
+    public static int GetIndex(this NetworkInterface ni, AddressFamily addressFamily = AddressFamily.Unspecified)
     {
+        if (addressFamily == AddressFamily.InterNetwork)
+        {
+            if (ni.Supports(NetworkInterfaceComponent.IPv4))
+                return ni.GetIPProperties().GetIPv4Properties().Index;
+
+            throw new InvalidOperationException("Network interface does not support IPv4.");
+        }
+
+        if (addressFamily == AddressFamily.InterNetworkV6)
+        {
+            if (ni.Supports(NetworkInterfaceComponent.IPv6))
+                return ni.GetIPProperties().GetIPv6Properties().Index;
+
+            throw new InvalidOperationException("Network interface does not support IPv6.");
+        }
+
+        if (addressFamily != AddressFamily.Unspecified)
+            throw new ArgumentOutOfRangeException(nameof(addressFamily));
+
         var ipProperties = ni.GetIPProperties();
         if (ni.Supports(NetworkInterfaceComponent.IPv4))
             return ipProperties.GetIPv4Properties().Index;
@@ -70,16 +123,18 @@ public static class NetworkInterfaceExtension
 
     public static void SetDns(this NetworkInterface ni, string primaryDns, string? secondDns = null)
     {
-        void VerifyDns(ref string s)
+        string VerifyDns(string s)
         {
             s = s.Trim();
             if (s.IsNullOrEmpty())
                 throw new ArgumentException("DNS format invalid", nameof(primaryDns));
+
+            return s;
         }
 
-        VerifyDns(ref primaryDns);
+        primaryDns = VerifyDns(primaryDns);
         if (secondDns != null)
-            VerifyDns(ref primaryDns);
+            secondDns = VerifyDns(secondDns);
 
         var wmi = new ManagementClass("Win32_NetworkAdapterConfiguration");
         var mos = wmi.GetInstances().Cast<ManagementObject>();

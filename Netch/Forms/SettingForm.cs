@@ -125,6 +125,23 @@ public partial class SettingForm : BindingForm
 
         BindTextBox(TUNTAPGatewayTextBox, s => IPAddress.TryParse(s, out _), s => Global.Settings.TUNTAP.Gateway = s, Global.Settings.TUNTAP.Gateway);
 
+        BindCheckBox(EnableIPv6CheckBox, b => Global.Settings.TUNTAP.EnableIPv6 = b, Global.Settings.TUNTAP.EnableIPv6);
+
+        BindTextBox(TUNTAPIPv6AddressTextBox,
+            s => !EnableIPv6CheckBox.Checked || IPAddress.TryParse(s, out var address) && address.AddressFamily == System.Net.Sockets.AddressFamily.InterNetworkV6,
+            s => Global.Settings.TUNTAP.IPv6Address = s,
+            Global.Settings.TUNTAP.IPv6Address);
+
+        BindTextBox(TUNTAPIPv6GatewayTextBox,
+            s => !EnableIPv6CheckBox.Checked || IPAddress.TryParse(s, out var address) && address.AddressFamily == System.Net.Sockets.AddressFamily.InterNetworkV6,
+            s => Global.Settings.TUNTAP.IPv6Gateway = s,
+            Global.Settings.TUNTAP.IPv6Gateway);
+
+        BindTextBox<byte>(TUNTAPIPv6PrefixTextBox,
+            prefix => !EnableIPv6CheckBox.Checked || prefix is > 0 and <= 128,
+            prefix => Global.Settings.TUNTAP.IPv6PrefixLength = prefix,
+            Global.Settings.TUNTAP.IPv6PrefixLength);
+
         BindCheckBox(UseCustomDNSCheckBox, b => { Global.Settings.TUNTAP.UseCustomDNS = b; }, Global.Settings.TUNTAP.UseCustomDNS);
 
         BindTextBox(TUNTAPDNSTextBox,
