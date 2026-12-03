@@ -157,7 +157,8 @@ try {
 
 	$missingOther = @(Test-OtherArtifacts)
 	$aiodnsNeedsBuild = Test-AioDnsNeedsBuild
-	if (($missingOther.Count -gt 0) -or $aiodnsNeedsBuild) {
+	$otherNeedsBuild = (-Not $UseCache) -or ($missingOther.Count -gt 0) -or $aiodnsNeedsBuild
+	if ($otherNeedsBuild) {
 		if (-Not (Get-Command 'go' -ErrorAction SilentlyContinue)) {
 			throw 'Other components include AioDNS, but Go was not found. Install Go and retry.'
 		}
