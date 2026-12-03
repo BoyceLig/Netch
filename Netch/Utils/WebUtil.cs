@@ -50,6 +50,13 @@ public static class WebUtil
 
     public static async Task<(HttpStatusCode, string)> DownloadStringAsync(string address, string? userAgent = null, string? proxyServer = null, Encoding? encoding = null)
     {
+        var (statusCode, content, _) = await DownloadStringWithMediaTypeAsync(address, userAgent, proxyServer, encoding).ConfigureAwait(false);
+        return (statusCode, content);
+    }
+
+    internal static async Task<(HttpStatusCode StatusCode, string Content, string? MediaType)> DownloadStringWithMediaTypeAsync(
+        string address, string? userAgent = null, string? proxyServer = null, Encoding? encoding = null)
+    {
         encoding ??= Encoding.UTF8;
         // 判断是否需要创建临时客户端
         bool needsTempClient = !string.IsNullOrWhiteSpace(proxyServer) || !string.IsNullOrWhiteSpace(userAgent);
@@ -72,7 +79,7 @@ public static class WebUtil
             await using var responseStream = await response.Content.ReadAsStreamAsync().ConfigureAwait(false);
             using var streamReader = new StreamReader(responseStream, encoding);
             var content = await streamReader.ReadToEndAsync().ConfigureAwait(false);
-            return (statusCode, content); ;
+            return (statusCode, content, response.Content.Headers.ContentType?.MediaType);
         }
         finally
         {

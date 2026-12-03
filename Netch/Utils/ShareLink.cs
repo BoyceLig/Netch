@@ -14,51 +14,94 @@ public static class ShareLink
 
     public static List<Server> ParseText(string text)
     {
-        try
-        {
-            text = URLSafeBase64Decode(text);
-        }
-        catch
-        {
-            // ignored
-        }
+        var servers = ParseText(text, out var summary);
+        Log.Information("Parsed {ServerCount} server(s) from share links. Input: {InputKind}, Base64: {Base64Decoded}, non-link lines: {NonLinkCount}, rejected links: {RejectedLinkCount}",
+            servers.Count, summary.InputKind, summary.Base64Decoded, summary.NonLinkCount, summary.RejectedLinkCount);
+        return servers;
+    }
 
-        var list = new List<Server>();
+    internal readonly record struct ParseSummary(string InputKind, bool Base64Decoded, int NonLinkCount, int RejectedLinkCount);
 
-        foreach (var line in text.GetLines())
+    internal static List<Server> ParseText(string text, out ParseSummary summary)
+    {
+        var base64Decoded = false;
+        if (text.Length != 0 && !text.Contains("://", StringComparison.Ordinal))
         {
             try
             {
-                list.AddRange(ParseUri(line));
+                text = URLSafeBase64Decode(text);
+                base64Decoded = text.Length != 0;
             }
-            catch (Exception e)
+            catch (FormatException)
             {
-                Log.Error(e, "Parse servers from share link error");
+                // Try the original text as a list of links.
             }
         }
+
+        var list = new List<Server>();
+        var nonLinkCount = 0;
+        var rejectedLinkCount = 0;
+        var inputKind = "Empty";
+
+        foreach (var rawLine in text.GetLines())
+        {
+            var line = rawLine.Trim().TrimStart('\uFEFF').TrimStart();
+            if (line.Length == 0)
+                continue;
+
+            if (inputKind == "Empty")
+                inputKind = line[0] switch
+                {
+                    '<' => "Markup-like",
+                    '{' or '[' => "JSON-like",
+                    _ => "Text"
+                };
+
+            if (inputKind == "Text" && (line.StartsWith("proxies:", StringComparison.Ordinal) ||
+                                        line.StartsWith("proxy-providers:", StringComparison.Ordinal)))
+                inputKind = "Clash YAML-like";
+
+            var separator = line.IndexOf("://", StringComparison.Ordinal);
+            var scheme = separator > 0 ? line[..separator] : string.Empty;
+            if (!Uri.CheckSchemeName(scheme))
+            {
+                nonLinkCount++;
+                continue;
+            }
+
+            try
+            {
+                var parsed = ParseUri(line, scheme);
+                if (parsed.Count == 0)
+                    rejectedLinkCount++;
+                else
+                    list.AddRange(parsed);
+            }
+            catch (Exception)
+            {
+                // Parser exception messages can contain parts of the link.
+                rejectedLinkCount++;
+            }
+        }
+
+        summary = new ParseSummary(inputKind, base64Decoded, nonLinkCount, rejectedLinkCount);
         return list;
     }
 
-    private static IEnumerable<Server> ParseUri(in string text)
+    private static List<Server> ParseUri(string text, string scheme)
     {
-        var list = new List<Server>();
-
-        if (text.StartsWith("tg://socks?") || text.StartsWith("https://t.me/socks?"))
+        List<Server> list;
+        if (text.StartsWith("Netch://"))
         {
-            list.AddRange(ServerHelper.GetUtilByTypeName("Socks5").ParseUri(text));
-        }
-        else if (text.StartsWith("Netch://"))
-        {
-            list.Add(ParseNetchUri(text));
+            var server = ParseNetchUri(text);
+            list = server is null ? [] : [server];
         }
         else
         {
-            var scheme = GetUriScheme(text);
-            var util = ServerHelper.GetUtilByUriScheme(scheme);
-            if (util != null)
-                list.AddRange(util.ParseUri(text));
-            else
-                Log.Warning("\"{Scheme}\" scheme share link not supported", scheme);
+            var util = text.StartsWith("tg://socks?") || text.StartsWith("https://t.me/socks?")
+                ? ServerHelper.GetUtilByTypeName("SOCKS")
+                : ServerHelper.GetUtilByUriScheme(scheme);
+            list = util?.ParseUri(text)?.Where(node => node is not null).ToList() ?? [];
         }
 
         foreach (var node in list.Where(node => !node.Remarks.IsNullOrWhiteSpace()))
@@ -111,8 +154,10 @@ public static class ShareLink
     /// <returns>解码后的字符串</returns>
     public static string URLSafeBase64Decode(string text)
     {
-        return Encoding.UTF8.GetString(
-            Convert.FromBase64String(text.Replace("-", "+").Replace("_", "/").PadRight(text.Length + (4 - text.Length % 4) % 4, '=')));
+        text = string.Concat(text.Where(c => !char.IsWhiteSpace(c) && c != '\uFEFF'))
+            .Replace("-", "+").Replace("_", "/");
+        text = text.PadRight(text.Length + (4 - text.Length % 4) % 4, '=');
+        return Encoding.UTF8.GetString(Convert.FromBase64String(text));
     }
 
     /// <summary>
