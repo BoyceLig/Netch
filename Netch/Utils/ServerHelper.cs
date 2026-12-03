@@ -11,19 +11,22 @@ public static class ServerHelper
             .GetExportedTypes()
             .Where(type => type.GetInterfaces().Contains(typeof(IServerUtil)));
 
-        ServerUtilDictionary = serversUtilsTypes.Select(t => (IServerUtil)Activator.CreateInstance(t)!).ToDictionary(util => util.TypeName);
+        ServerUtilDictionary = serversUtilsTypes.Select(t => (IServerUtil)Activator.CreateInstance(t)!)
+            .ToDictionary(util => util.TypeName, StringComparer.OrdinalIgnoreCase);
     }
 
     public static Dictionary<string, IServerUtil> ServerUtilDictionary { get; }
 
     public static IServerUtil GetUtilByTypeName(string typeName)
     {
+        if (typeName.Equals("Socks5", StringComparison.OrdinalIgnoreCase))
+            typeName = "SOCKS";
         return ServerUtilDictionary.GetValueOrDefault(typeName) ?? throw new NotSupportedException("Specified server type is not supported.");
     }
 
     public static IServerUtil? GetUtilByUriScheme(string scheme)
     {
-        return ServerUtilDictionary.Values.SingleOrDefault(i => i.UriScheme.Any(s => s.Equals(scheme)));
+        return ServerUtilDictionary.Values.SingleOrDefault(i => i.UriScheme.Any(s => s.Equals(scheme, StringComparison.OrdinalIgnoreCase)));
     }
 
     public static Type GetTypeByTypeName(string typeName)

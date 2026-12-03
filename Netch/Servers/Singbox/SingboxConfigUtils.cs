@@ -272,9 +272,32 @@ public static class SingboxConfigUtils
                     outbound.password = node.Password;
                     break;
                 }
+            case EConfigType.Naive:
+                {
+                    outbound.username = node.Username;
+                    outbound.password = node.Password;
+                    if (protocolExtra.NaiveQuic == true)
+                    {
+                        outbound.quic = true;
+                        outbound.quic_congestion_control = protocolExtra.CongestionControl.NullIfEmpty();
+                    }
+                    if (protocolExtra.InsecureConcurrency is > 0)
+                        outbound.insecure_concurrency = protocolExtra.InsecureConcurrency;
+                    if (protocolExtra.Uot == true)
+                        outbound.udp_over_tcp = true;
+                    break;
+                }
         }
 
         GenOutboundTls(node, outbound);
+        if (node.ConfigType == EConfigType.Naive && outbound.tls != null)
+        {
+            outbound.tls.insecure = null;
+            outbound.tls.alpn = null;
+            outbound.tls.utls = null;
+            outbound.tls.reality = null;
+            outbound.tls.record_fragment = null;
+        }
 
         return outbound;
     }

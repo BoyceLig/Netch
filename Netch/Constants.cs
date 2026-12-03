@@ -292,6 +292,8 @@ public static class Constants
         { EConfigType.TUIC, "tuic://" },
         { EConfigType.WireGuard, "wireguard://" },
         { EConfigType.Anytls, "anytls://" },
+        { EConfigType.Naive, "naive+https://" },
+        { EConfigType.MASQUE, "masque://" },
     };
 
     public static readonly Dictionary<EConfigType, string> ProtocolTypes = new()
@@ -305,7 +307,9 @@ public static class Constants
         { EConfigType.Hysteria2, "hysteria2" },
         { EConfigType.TUIC, "tuic" },
         { EConfigType.WireGuard, "wireguard" },
-        { EConfigType.Anytls, "anytls" }
+        { EConfigType.Anytls, "anytls" },
+        { EConfigType.Naive, "naive" },
+        { EConfigType.MASQUE, "masque" }
     };
 
     public static readonly List<string> TuicCongestionControls =

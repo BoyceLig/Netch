@@ -1,4 +1,4 @@
-﻿#nullable disable
+﻿#nullable disable warnings
 // ReSharper disable InconsistentNaming
 
 using System.Text.Json.Serialization;
@@ -347,6 +347,8 @@ public class StreamSettings4Ray
 
     public HysteriaSettings4Ray? hysteriaSettings { get; set; }
 
+    public MasqueSettings4Ray? masqueSettings { get; set; }
+
     public FinalMask4Ray? finalmask { get; set; }
 
     public Sockopt4Ray? sockopt { get; set; }
@@ -357,6 +359,8 @@ public class TlsSettings4Ray
     public bool? allowInsecure { get; set; }
 
     public string? serverName { get; set; }
+
+    public string? verifyPeerCertByName { get; set; }
 
     public List<string>? alpn { get; set; }
 
@@ -474,6 +478,12 @@ public class HysteriaSettings4Ray
     public string? up { get; set; }
     public string? down { get; set; }
     public HysteriaUdpHop4Ray? udphop { get; set; }
+}
+
+public class MasqueSettings4Ray
+{
+    public string? path { get; set; }
+    public Dictionary<string, string>? headers { get; set; }
 }
 
 public class HysteriaUdpHop4Ray

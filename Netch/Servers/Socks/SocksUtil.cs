@@ -15,7 +15,7 @@ public class SocksUtil : ServerUtilBase, IServerUtil
 
     public string ShortName { get; } = "SOCKS";
 
-    public string[] UriScheme { get; } = { Constants.ProtocolTypes[EConfigType.SOCKS] };
+    public string[] UriScheme { get; } = { Constants.ProtocolTypes[EConfigType.SOCKS], "socks5" };
 
     public Type ServerType { get; } = typeof(SocksServer);
 
@@ -131,7 +131,7 @@ public class SocksUtil : ServerUtilBase, IServerUtil
         };
         // parse base64 UserInfo
         var rawUserInfo = Utils.Utils.UrlDecode(parsedUrl.UserInfo);
-        var userInfo = Utils.Utils.Base64Decode(rawUserInfo);
+        var userInfo = rawUserInfo.Contains(':') ? rawUserInfo : Utils.Utils.Base64Decode(rawUserInfo);
         var userInfoParts = userInfo.Split([':'], 2);
         if (userInfoParts.Length == 2)
         {

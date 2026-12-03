@@ -40,7 +40,21 @@ public class HttpUtil : IServerUtil
 
     public IEnumerable<Server> ParseUri(string text)
     {
-        return null;
+        var url = Utils.Utils.TryUri(text);
+        if (url == null || url.Port <= 0 || string.IsNullOrEmpty(url.IdnHost))
+            return [];
+
+        var userInfo = Utils.Utils.UrlDecode(url.UserInfo).Split(':', 2);
+        var server = new HttpServer(url.IdnHost, (ushort)url.Port)
+        {
+            Remarks = url.GetComponents(UriComponents.Fragment, UriFormat.Unescaped)
+        };
+        if (userInfo.Length == 2)
+        {
+            server.Username = userInfo[0];
+            server.Password = userInfo[1];
+        }
+        return [server];
     }
 
     public bool CheckServer(Server s)

@@ -16,7 +16,7 @@ public class Hysteria2Util : ServerUtilBase, IServerUtil
 
     public string ShortName { get; } = "HY2";
 
-    public string[] UriScheme { get; } = { Constants.ProtocolTypes[EConfigType.Hysteria2] };
+    public string[] UriScheme { get; } = { Constants.ProtocolTypes[EConfigType.Hysteria2], "hy2" };
 
     public Type ServerType { get; } = typeof(Hysteria2Server);
 
@@ -92,7 +92,7 @@ public class Hysteria2Util : ServerUtilBase, IServerUtil
         }
 
         server.Address = url.IdnHost;
-        server.Port = url.Port;
+        server.Port = url.Port > 0 ? url.Port : 443;
         server.Remarks = url.GetComponents(UriComponents.Fragment, UriFormat.Unescaped);
         server.Password = Utils.Utils.UrlDecode(url.UserInfo);
 

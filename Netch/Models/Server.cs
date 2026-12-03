@@ -139,6 +139,13 @@ public abstract class Server : ICloneable
 
 public record ProtocolExtraItem
 {
+    // sing-box common
+    public bool? Uot { get; set; }
+    public string? CongestionControl { get; set; }
+
+    // HTTP / MASQUE headers are stored as one header per line: Name: Value
+    public string? HttpHeaders { get; set; }
+
     // vmess
     public int? AlterId { get; set; }
     public string? VmessSecurity { get; set; }
@@ -167,6 +174,20 @@ public record ProtocolExtraItem
     public int? DownMbps { get; set; }
     public string? Ports { get; set; }
     public string? HopInterval { get; set; }
+    public string? Hy2RealmUrl { get; set; }
+    public string? GeckoMinPacketSize { get; set; }
+    public string? GeckoMaxPacketSize { get; set; }
+
+    // NaiveProxy
+    public int? InsecureConcurrency { get; set; }
+    public bool? NaiveQuic { get; set; }
+
+    // MASQUE
+    public string? MasquePath { get; set; }
+    public string? MasqueHeaders { get; set; }
+
+    // Custom outbound compatibility marker used by v2rayN profiles.
+    public bool? IsSingboxEndpoint { get; set; }
 
     // group profile
     public string? GroupType { get; set; }

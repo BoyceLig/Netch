@@ -206,6 +206,11 @@ public static class V2rayConfigUtils
                 outbound.settings.port = server.Port;
                 outbound.settings.version = 2;
                 break;
+            case MASQUEServer masque:
+                outbound.protocol = "masque";
+                outbound.settings.address = ipAddress;
+                outbound.settings.port = server.Port;
+                break;
         }
 
         outbound.streamSettings = GenBoundStreamSettings(server, outbound);
@@ -222,6 +227,10 @@ public static class V2rayConfigUtils
             if (server.ConfigType == EConfigType.Hysteria2)
             {
                 network = "hysteria";
+            }
+            else if (server.ConfigType == EConfigType.MASQUE)
+            {
+                network = "masque";
             }
             streamSettings.network = network;
             var host = server.RequestHost.TrimEx();
@@ -508,6 +517,29 @@ public static class V2rayConfigUtils
                             }
                         ];
                     }
+                    break;
+
+                case "masque":
+                    var masqueHeaders = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase)
+                    {
+                        ["Authorization"] = $"Basic {Convert.ToBase64String(System.Text.Encoding.UTF8.GetBytes($"{server.Username}:{server.Password}"))}"
+                    };
+                    if (server.ProtoExtra.MasqueHeaders.IsNotEmpty())
+                    {
+                        foreach (var line in server.ProtoExtra.MasqueHeaders.Split(['\r', '\n', ';', '|'], StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries))
+                        {
+                            var index = line.IndexOf(':');
+                            if (index > 0 && index < line.Length - 1)
+                            {
+                                masqueHeaders[line[..index].Trim()] = line[(index + 1)..].Trim();
+                            }
+                        }
+                    }
+                    streamSettings.masqueSettings = new MasqueSettings4Ray
+                    {
+                        path = server.ProtoExtra.MasquePath.IsNullOrEmpty() ? "/" : server.ProtoExtra.MasquePath,
+                        headers = masqueHeaders
+                    };
                     break;
 
                 default:

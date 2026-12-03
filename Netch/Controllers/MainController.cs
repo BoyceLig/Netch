@@ -1,4 +1,5 @@
 using Microsoft.VisualStudio.Threading;
+using Netch.Enums;
 using Netch.Interfaces;
 using Netch.Models;
 using Netch.Models.Modes;
@@ -64,7 +65,9 @@ public static class MainController
             // Start Server Controller to get a local socks5 server
             Log.Debug("Server Information: {Data}", $"{server.ConfigType} {server.MaskedData()}");
 
-            ServerController = new V2rayController();
+            ServerController = server.ConfigType is EConfigType.TUIC or EConfigType.Naive
+                ? new SingboxController()
+                : new V2rayController();
             Global.MainForm.StatusText(i18N.TranslateFormat("Starting {0}", ServerController.Name));
 
             TryReleaseTcpPort(ServerController.Socks5LocalPort(), "Socks5");
