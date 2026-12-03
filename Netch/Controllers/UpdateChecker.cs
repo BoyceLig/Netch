@@ -22,7 +22,10 @@ public static class UpdateChecker
 
     public static Release LatestRelease = new();
 
-    public static string LatestVersionNumber => LatestRelease.tag_name;
+    public static string LatestVersionNumber =>
+        SuffixVersion.TryParse(LatestRelease.tag_name, out var version)
+            ? version.ToString()
+            : LatestRelease.tag_name;
 
     public static string LatestVersionUrl => LatestRelease.html_url;
 
