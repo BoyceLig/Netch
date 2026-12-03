@@ -1,45 +1,344 @@
 #include "DNSHandler.h"
 
 #include "SocksHelper.h"
+#include "Utils.h"
 
 extern bool dnsProx;
 extern string dnsHost;
 extern USHORT dnsPort;
 
 SOCKADDR_IN6 dnsAddr;
+constexpr size_t DnsResponseBufferSize = 65535;
+
+namespace
+{
+	bool SameDnsEndpoint(const SOCKADDR_IN6& expected, const SOCKADDR_STORAGE& actual)
+	{
+		if (expected.sin6_family == AF_INET && actual.ss_family == AF_INET)
+		{
+			const auto expected4 = (const SOCKADDR_IN*)&expected;
+			const auto actual4 = (const SOCKADDR_IN*)&actual;
+			return expected4->sin_port == actual4->sin_port &&
+				expected4->sin_addr.S_un.S_addr == actual4->sin_addr.S_un.S_addr;
+		}
+		if (expected.sin6_family == AF_INET6 && actual.ss_family == AF_INET6)
+		{
+			const auto actual6 = (const SOCKADDR_IN6*)&actual;
+			return expected.sin6_port == actual6->sin6_port &&
+				expected.sin6_scope_id == actual6->sin6_scope_id &&
+				memcmp(&expected.sin6_addr, &actual6->sin6_addr, sizeof(IN6_ADDR)) == 0;
+		}
+		return false;
+	}
+
+	// Proxied DNS used to open a new SOCKS5 control connection, perform a UDP
+	// ASSOCIATE and spawn two threads for every single query. With remote
+	// protocols that map one UDP association to one upstream session (VLESS,
+	// VMess, Trojan, ...) that also meant a fresh TLS handshake to the proxy
+	// server per lookup. Queries now share one long-lived association and are
+	// multiplexed by rewriting the DNS transaction ID.
+	constexpr auto DnsQueryTimeout = chrono::seconds(5);
+	constexpr size_t MaxPendingQueries = 4096;
+	constexpr size_t RecycleAfterUnansweredQueries = 3;
+	constexpr long long RelayRetryCooldownMs = 1000;
+
+	struct DnsQuery
+	{
+		ENDPOINT_ID id = 0;
+		SOCKADDR_IN6 target{};
+		vector<char> options;
+		vector<char> packet;
+		unsigned long long generation = 0;
+	};
+
+	struct PendingQuery
+	{
+		ENDPOINT_ID id = 0;
+		SOCKADDR_IN6 target{};
+		vector<char> options;
+		USHORT originalId = 0;
+		chrono::steady_clock::time_point expires;
+	};
+
+	struct DnsRelay
+	{
+		shared_ptr<SocksHelper::UDP> udp;
+
+		mutex lock;
+		unordered_map<USHORT, PendingQuery> pending;
+		USHORT nextId = 0;
+		size_t unansweredExpired = 0;
+	};
+
+		mutex relayLock;
+		shared_ptr<DnsRelay> currentRelay;
+		bool relayEnabled = false;
+		unsigned long long relayGeneration = 0;
+
+		// Serializes the slow SOCKS handshake so a burst of queries creates one
+	// association instead of one per waiting thread.
+	mutex relaySetupLock;
+	atomic<long long> relayRetryAfterMs{ 0 };
+
+	long long NowMs()
+	{
+		return chrono::duration_cast<chrono::milliseconds>(
+			chrono::steady_clock::now().time_since_epoch()).count();
+	}
+
+	vector<char> CopyOptions(PNF_UDP_OPTIONS options)
+	{
+		// NF_UDP_OPTIONS ends with a one byte flexible array.
+		vector<char> copy(sizeof(NF_UDP_OPTIONS) + options->optionsLength);
+		memcpy(copy.data(), options, sizeof(NF_UDP_OPTIONS) + options->optionsLength - 1);
+		return copy;
+	}
+
+	void StopRelay(const shared_ptr<DnsRelay>& relay)
+	{
+		relay->udp->Stop();
+
+		lock_guard<mutex> lg(relayLock);
+		if (currentRelay == relay)
+			currentRelay.reset();
+	}
+
+	void RelayReceiveLoop(shared_ptr<DnsRelay> relay)
+	{
+		BoostRelayThread();
+
+		vector<char> buffer(DnsResponseBufferSize);
+
+		while (!relay->udp->stopping)
+		{
+			int payloadOffset = 0;
+			const int size = relay->udp->Read(NULL, buffer.data(), static_cast<int>(buffer.size()), &payloadOffset, NULL);
+			if (size == SOCKET_ERROR)
+				break;
+			if (size < 2)
+				continue;
+
+			char* payload = buffer.data() + payloadOffset;
+			USHORT wireId = 0;
+			memcpy(&wireId, payload, sizeof(wireId));
+
+			PendingQuery query;
+			{
+				lock_guard<mutex> lg(relay->lock);
+				auto it = relay->pending.find(wireId);
+				if (it == relay->pending.end())
+					continue;
+
+				query = move(it->second);
+				relay->pending.erase(it);
+				relay->unansweredExpired = 0;
+			}
+
+			memcpy(payload, &query.originalId, sizeof(query.originalId));
+			nf_udpPostReceive(query.id, (PBYTE)&query.target, payload, size, (PNF_UDP_OPTIONS)query.options.data());
+		}
+
+		StopRelay(relay);
+
+		lock_guard<mutex> lg(relay->lock);
+		relay->pending.clear();
+	}
+
+		shared_ptr<DnsRelay> GetRelay(bool allowConnect, unsigned long long generation)
+		{
+			{
+				lock_guard<mutex> lg(relayLock);
+				if (!relayEnabled || generation != relayGeneration)
+					return nullptr;
+				if (currentRelay && !currentRelay->udp->stopping)
+					return currentRelay;
+			}
+
+			if (!allowConnect)
+				return nullptr;
+
+			lock_guard<mutex> setup(relaySetupLock);
+			{
+				lock_guard<mutex> lg(relayLock);
+				if (!relayEnabled || generation != relayGeneration)
+					return nullptr;
+				if (currentRelay && !currentRelay->udp->stopping)
+					return currentRelay;
+			}
+
+			if (NowMs() < relayRetryAfterMs.load())
+				return nullptr;
+
+			auto udp = make_shared<SocksHelper::UDP>();
+			bool associated = false;
+			{
+				lock_guard<mutex> sendGuard(udp->sendLock);
+				associated = !udp->stopping && udp->Associate() && !udp->stopping && udp->CreateUDP() && !udp->stopping;
+			}
+			if (!associated)
+			{
+				udp->Stop();
+				relayRetryAfterMs = NowMs() + RelayRetryCooldownMs;
+				return nullptr;
+			}
+
+			auto relay = make_shared<DnsRelay>();
+			relay->udp = udp;
+			relay->nextId = static_cast<USHORT>(GetTickCount64());
+
+			bool published = false;
+			{
+				lock_guard<mutex> lg(relayLock);
+				if (relayEnabled && generation == relayGeneration)
+				{
+					currentRelay = relay;
+					published = true;
+				}
+			}
+			if (!published)
+			{
+				udp->Stop();
+				return nullptr;
+			}
+
+			thread(RelayReceiveLoop, relay).detach();
+			return relay;
+		}
+
+	bool SendViaRelay(const DnsQuery& query, bool allowConnect)
+	{
+			auto relay = GetRelay(allowConnect, query.generation);
+		if (!relay)
+			return false;
+
+		PendingQuery pending;
+		pending.id = query.id;
+		pending.target = query.target;
+		pending.options = query.options;
+		memcpy(&pending.originalId, query.packet.data(), sizeof(pending.originalId));
+
+		const auto now = chrono::steady_clock::now();
+		pending.expires = now + DnsQueryTimeout;
+
+		USHORT wireId = 0;
+		bool recycle = false;
+		{
+			lock_guard<mutex> lg(relay->lock);
+
+			for (auto it = relay->pending.begin(); it != relay->pending.end();)
+			{
+				if (it->second.expires <= now)
+				{
+					it = relay->pending.erase(it);
+					relay->unansweredExpired++;
+				}
+				else
+				{
+					++it;
+				}
+			}
+
+			// The association can stay open while the upstream path is dead.
+			// Recycle it once several queries in a row went unanswered.
+			if (relay->unansweredExpired >= RecycleAfterUnansweredQueries)
+			{
+				recycle = true;
+			}
+			else
+			{
+				if (relay->pending.size() >= MaxPendingQueries)
+					return false;
+
+				do
+				{
+					wireId = relay->nextId++;
+				} while (relay->pending.find(wireId) != relay->pending.end());
+
+				relay->pending.emplace(wireId, move(pending));
+			}
+		}
+
+		if (recycle)
+		{
+			StopRelay(relay);
+			return false;
+		}
+
+		vector<char> packet = query.packet;
+		memcpy(packet.data(), &wireId, sizeof(wireId));
+
+		const int length = static_cast<int>(packet.size());
+		bool sent = false;
+		{
+			lock_guard<mutex> sendGuard(relay->udp->sendLock);
+			if (!relay->udp->stopping)
+				sent = relay->udp->Send(&dnsAddr, packet.data(), length) == length;
+		}
+		if (!sent)
+		{
+			{
+				lock_guard<mutex> lg(relay->lock);
+				relay->pending.erase(wireId);
+			}
+			StopRelay(relay);
+			return false;
+		}
+
+		return true;
+	}
+
+	void SendViaNewRelay(DnsQuery query)
+	{
+		SendViaRelay(query, true);
+	}
+}
 
 void HandleClientDNS(ENDPOINT_ID id, PSOCKADDR_IN6 target, char* packet, int length, PNF_UDP_OPTIONS option)
 {
-	auto remote = socket(AF_INET6, SOCK_DGRAM, IPPROTO_UDP);
+	const SOCKADDR_IN6 dnsServer = dnsAddr;
+	const auto family = dnsServer.sin6_family == AF_INET ? AF_INET : AF_INET6;
+	auto remote = socket(family, SOCK_DGRAM, IPPROTO_UDP);
 	if (remote != INVALID_SOCKET)
 	{
-		int v6only = 0;
-
-		if (setsockopt(remote, IPPROTO_IPV6, IPV6_V6ONLY, (char*)&v6only, sizeof(v6only)) != SOCKET_ERROR)
+		bool bound = false;
+		if (family == AF_INET)
+		{
+			SOCKADDR_IN addr{};
+			addr.sin_family = AF_INET;
+			bound = bind(remote, (PSOCKADDR)&addr, sizeof(addr)) != SOCKET_ERROR;
+		}
+		else
 		{
 			SOCKADDR_IN6 addr;
 			IN6ADDR_SETANY(&addr);
+			bound = bind(remote, (PSOCKADDR)&addr, sizeof(addr)) != SOCKET_ERROR;
+		}
 
-			if (bind(remote, (PSOCKADDR)&addr, sizeof(SOCKADDR_IN6)) != SOCKET_ERROR)
+		if (bound)
+		{
+			const int targetLength = family == AF_INET ? sizeof(SOCKADDR_IN) : sizeof(SOCKADDR_IN6);
+			if (sendto(remote, packet, length, 0, (PSOCKADDR)&dnsServer, targetLength) == length)
 			{
-				if (sendto(remote, packet, length, 0, (PSOCKADDR)&dnsAddr, (dnsAddr.sin6_family == AF_INET ? sizeof(SOCKADDR_IN) : sizeof(SOCKADDR_IN6))) == length)
+				timeval timeout{};
+				timeout.tv_sec = 4;
+
+				fd_set fds;
+				FD_ZERO(&fds);
+				FD_SET(remote, &fds);
+
+				int size = select(NULL, &fds, NULL, NULL, &timeout);
+				if (size != 0 && size != SOCKET_ERROR)
 				{
-					timeval timeout{};
-					timeout.tv_sec = 4;
+					vector<char> buffer(DnsResponseBufferSize);
 
-					fd_set fds;
-					FD_ZERO(&fds);
-					FD_SET(remote, &fds);
-
-					int size = select(NULL, &fds, NULL, NULL, &timeout);
-					if (size != 0 && size != SOCKET_ERROR)
-					{
-						char buffer[1024];
-
-						size = recvfrom(remote, buffer, sizeof(buffer), 0, NULL, NULL);
-						if (size != 0 && size != SOCKET_ERROR)
-							nf_udpPostReceive(id, (PBYTE)target, buffer, size, option);
-					}
+					SOCKADDR_STORAGE source{};
+					int sourceLength = sizeof(source);
+					size = recvfrom(remote, buffer.data(), static_cast<int>(buffer.size()), 0,
+						(PSOCKADDR)&source, &sourceLength);
+					if (size >= 12 && SameDnsEndpoint(dnsServer, source) &&
+						(static_cast<unsigned char>(buffer[2]) & 0x80) != 0 &&
+						memcmp(buffer.data(), packet, 2) == 0)
+						nf_udpPostReceive(id, (PBYTE)target, buffer.data(), size, option);
 				}
 			}
 		}
@@ -53,54 +352,55 @@ void HandleClientDNS(ENDPOINT_ID id, PSOCKADDR_IN6 target, char* packet, int len
 	delete[] option;
 }
 
-void HandleRemoteDNS(ENDPOINT_ID id, PSOCKADDR_IN6 target, char* packet, int length, PNF_UDP_OPTIONS option)
-{
-	auto remote = new SocksHelper::UDP();
-	if (remote->Associate())
-	{
-		if (remote->CreateUDP())
-		{
-			if (remote->Send(&dnsAddr, packet, length) == length)
-			{
-				char buffer[1024];
-
-				timeval timeout{};
-				timeout.tv_sec = 4;
-
-				int size = remote->Read(NULL, buffer, sizeof(buffer), &timeout);
-				if (size != 0 && size != SOCKET_ERROR)
-					nf_udpPostReceive(id, (PBYTE)target, buffer, size, option);
-			}
-		}
-	}
-
-	delete remote;
-	delete target;
-	delete[] packet;
-	delete[] option;
-}
-
 bool DNSHandler::INIT()
 {
+	DNSHandler::FREE();
+
 	memset(&dnsAddr, 0, sizeof(dnsAddr));
 
 	auto ipv4 = (PSOCKADDR_IN)&dnsAddr;
 	if (inet_pton(AF_INET, dnsHost.c_str(), &ipv4->sin_addr) == 1)
 	{
 		ipv4->sin_family = AF_INET;
-		ipv4->sin_port = htons(dnsPort);
-		return true;
+			ipv4->sin_port = htons(dnsPort);
+			lock_guard<mutex> lg(relayLock);
+			relayEnabled = true;
+			return true;
 	}
 
 	auto ipv6 = (PSOCKADDR_IN6)&dnsAddr;
 	if (inet_pton(AF_INET6, dnsHost.c_str(), &ipv6->sin6_addr) == 1)
 	{
 		ipv6->sin6_family = AF_INET6;
-		ipv6->sin6_port = htons(dnsPort);
-		return true;
+			ipv6->sin6_port = htons(dnsPort);
+			lock_guard<mutex> lg(relayLock);
+			relayEnabled = true;
+			return true;
 	}
 
 	return false;
+}
+
+void DNSHandler::FREE()
+{
+	shared_ptr<DnsRelay> relay;
+		{
+			lock_guard<mutex> lg(relayLock);
+			relayEnabled = false;
+			++relayGeneration;
+			relay.swap(currentRelay);
+		}
+
+		if (relay)
+			relay->udp->Stop();
+
+		// Wait for an in-progress association setup to observe the generation
+		// change and dispose its unpublished sockets before shutdown completes.
+		{
+			lock_guard<mutex> setup(relaySetupLock);
+		}
+
+		relayRetryAfterMs = 0;
 }
 
 bool DNSHandler::IsDNS(PSOCKADDR_IN6 target)
@@ -113,6 +413,34 @@ bool DNSHandler::IsDNS(PSOCKADDR_IN6 target)
 
 void DNSHandler::CreateHandler(ENDPOINT_ID id, PSOCKADDR_IN6 target, const char* packet, int length, PNF_UDP_OPTIONS options)
 {
+	if (length < 12 || target == NULL || packet == NULL || options == NULL)
+		return;
+
+	if (dnsProx)
+	{
+		DnsQuery query;
+		{
+			lock_guard<mutex> lg(relayLock);
+			if (!relayEnabled)
+				return;
+			query.generation = relayGeneration;
+		}
+		query.id = id;
+		memcpy(&query.target, target, sizeof(SOCKADDR_IN6));
+		query.options = CopyOptions(options);
+		query.packet.assign(packet, packet + length);
+
+		// Fast path: the shared association already exists, so sending is a
+		// single non-blocking datagram and needs no extra thread.
+		if (SendViaRelay(query, false))
+			return;
+
+		// Establishing the association blocks on the SOCKS handshake; never
+		// do that on the Netfilter callback thread.
+		thread(SendViaNewRelay, move(query)).detach();
+		return;
+	}
+
 	auto remote = new SOCKADDR_IN6();
 	auto buffer = new char[length]();
 	auto option = (PNF_UDP_OPTIONS)new char[sizeof(NF_UDP_OPTIONS) + options->optionsLength];
@@ -121,8 +449,5 @@ void DNSHandler::CreateHandler(ENDPOINT_ID id, PSOCKADDR_IN6 target, const char*
 	memcpy(buffer, packet, length);
 	memcpy(option, options, sizeof(NF_UDP_OPTIONS) + options->optionsLength - 1);
 
-	if (!dnsProx)
-		thread(HandleClientDNS, id, remote, buffer, length, option).detach();
-	else
-		thread(HandleRemoteDNS, id, remote, buffer, length, option).detach();
+	thread(HandleClientDNS, id, remote, buffer, length, option).detach();
 }

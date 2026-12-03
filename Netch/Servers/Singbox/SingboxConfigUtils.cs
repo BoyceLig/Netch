@@ -19,30 +19,25 @@ public static class SingboxConfigUtils
             level = Constants.LogLevels[2]
         };
 
-        if (!Utils.Utils.IsIp(server.Address) &&
-            Global.Settings.OutboundDNS_Enabled &&
-            Global.Settings.OutboundDNS_UseDomainName &&
-            !Global.Settings.OutboundDNS.ToLowerInvariant().StartsWith("tls://"))
+        if (!Utils.Utils.IsIp(server.Address))
         {
-            singboxConfig.dns = new Dns4Sbox()
+            var resolver = Global.Settings.OutboundDNS_Enabled && Global.Settings.OutboundDNS_UseDomainName
+                ? ParseDnsAddress(Global.Settings.OutboundDNS)
+                : new Server4Sbox { type = "local" };
+            if (resolver != null)
             {
-                servers = [
-                new Server4Sbox
+                resolver.tag = "OutboundServer";
+                singboxConfig.dns = new Dns4Sbox { servers = [resolver] };
+                if (resolver.type != "dhcp" && resolver.server.IsNotEmpty() && !Utils.Utils.IsIp(resolver.server))
                 {
-                    address = Global.Settings.OutboundDNS,
-                    type = "udp",
-                    tag = "OutboundServer"
+                    resolver.domain_resolver = "Bootstrap";
+                    singboxConfig.dns.servers.Add(new Server4Sbox { type = "local", tag = resolver.domain_resolver });
                 }
-            ],
-                rules = [
-                new Rule4Sbox
+                singboxConfig.route = new Route4Sbox
                 {
-                    server = "OutboundServer",
-                    domain = [$"{server.Address}"]
-                }
-            ]
-
-            };
+                    default_domain_resolver = new Rule4Sbox { server = resolver.tag }
+                };
+            }
         }
 
         singboxConfig.inbounds = [GenerateInbound()];
