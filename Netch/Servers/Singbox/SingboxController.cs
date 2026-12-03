@@ -14,7 +14,7 @@ public class SingboxController : Guard, IServerController
 
     protected override IEnumerable<string> StartedKeywords => new[] { "started" };
 
-    protected override IEnumerable<string> FailedKeywords => new[] { "config file not readable", "failed to" };
+    protected override IEnumerable<string> FailedKeywords => new[] { "config file not readable", "failed to", "FATAL", "decode config" };
 
     public override string Name => "Sing-Box";
 

@@ -16,6 +16,24 @@ namespace Netch.Utils;
 public static class Utils
 {
     private static readonly string _tag = "Utils";
+
+    /// <summary>
+    ///     The GeoIP database is memory mapped once and shared. Opening a new
+    ///     reader for every lookup re-read the database and leaked the mapping.
+    /// </summary>
+    private static readonly Lazy<DatabaseReader?> GeoIpReader = new(() =>
+    {
+        try
+        {
+            return new DatabaseReader("bin\\GeoLite2-Country.mmdb");
+        }
+        catch (Exception e)
+        {
+            Log.Warning(e, "Load GeoIP database failed");
+            return null;
+        }
+    });
+
     public static void Open(string path)
     {
         try
@@ -36,26 +54,32 @@ public static class Utils
     public static async Task<int> TCPingAsync(IPAddress ip, int port, int timeout = 1000, CancellationToken ct = default)
     {
         using var client = new TcpClient(ip.AddressFamily);
-
+        using var timeoutCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
+        timeoutCts.CancelAfter(timeout);
         var stopwatch = Stopwatch.StartNew();
 
-        var task = client.ConnectAsync(ip, port);
-
-        var resTask = await Task.WhenAny(task, Task.Delay(timeout, ct));
-
-        stopwatch.Stop();
-        if (resTask == task && client.Connected)
+        try
         {
-            var t = Convert.ToInt32(stopwatch.Elapsed.TotalMilliseconds);
-            return t;
+            await client.ConnectAsync(ip, port, timeoutCts.Token);
+            stopwatch.Stop();
+            return Convert.ToInt32(stopwatch.Elapsed.TotalMilliseconds);
         }
-
-        return timeout;
+        catch (OperationCanceledException) when (timeoutCts.IsCancellationRequested)
+        {
+            stopwatch.Stop();
+            return timeout;
+        }
+        catch (SocketException)
+        {
+            stopwatch.Stop();
+            return timeout;
+        }
     }
 
     public static async Task<int> ICMPingAsync(IPAddress ip, int timeout = 1000)
     {
-        var reply = await new Ping().SendPingAsync(ip, timeout);
+        using var ping = new Ping();
+        var reply = await ping.SendPingAsync(ip, timeout);
 
         if (reply.Status == IPStatus.Success)
             return Convert.ToInt32(reply.RoundtripTime);
@@ -72,7 +96,9 @@ public static class Utils
         string? country = null;
         try
         {
-            var databaseReader = new DatabaseReader("bin\\GeoLite2-Country.mmdb");
+            var databaseReader = GeoIpReader.Value;
+            if (databaseReader == null)
+                return "Unknown";
 
             if (IPAddress.TryParse(address, out _))
             {
@@ -103,7 +129,7 @@ public static class Utils
 
         try
         {
-            await using var fileStream = new FileStream(filePath, FileMode.Open, FileAccess.Read, FileShare.Read, 4096, true);
+            await using var fileStream = new FileStream(filePath, FileMode.Open, FileAccess.Read, FileShare.Read, 1024 * 1024, true);
             return await Sha256ComputeCoreAsync(fileStream);
         }
         catch (Exception e)
@@ -243,12 +269,22 @@ public static class Utils
 
     public static string GetHostFromUri(string str)
     {
+        if (Uri.TryCreate(str, UriKind.Absolute, out var uri) && !string.IsNullOrEmpty(uri.Host))
+            return uri.Host.Trim('[', ']');
+
+        str = str.Trim();
+        if (str.StartsWith('['))
+        {
+            var endBracket = str.IndexOf(']');
+            if (endBracket > 1)
+                return str[1..endBracket];
+        }
+
         var startIndex = str.LastIndexOf('/');
         if (startIndex != -1)
             str = str[(startIndex + 1)..];
 
-        var endIndex = str.IndexOf(':');
-        return endIndex == -1 ? str : str[..endIndex];
+        return str.Count(c => c == ':') == 1 ? str[..str.IndexOf(':')] : str;
     }
 
     public static void ActivateVisibleWindows()
@@ -287,7 +323,7 @@ public static class Utils
             str = str.Replace(Environment.NewLine, string.Empty);
             return new List<string>(str.Split(',', StringSplitOptions.RemoveEmptyEntries));
         }
-        catch (Exception ex)
+        catch (Exception)
         {
             return null;
         }

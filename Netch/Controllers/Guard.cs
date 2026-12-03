@@ -1,6 +1,5 @@
 using System.Diagnostics;
 using System.Text;
-using Microsoft.VisualStudio.Threading;
 using Netch.Enums;
 using Netch.Models;
 using Netch.Utils;
@@ -9,8 +8,15 @@ namespace Netch.Controllers;
 
 public abstract class Guard
 {
+    private static readonly TimeSpan StartTimeout = TimeSpan.FromSeconds(50);
+
+    private readonly SemaphoreSlim _stopLock = new(1, 1);
     private FileStream? _logFileStream;
     private StreamWriter? _logStreamWriter;
+    private TaskCompletionSource<bool>? _startResult;
+    private bool _started;
+    private readonly SemaphoreSlim _outputLock = new(1, 1);
+    private Task _readOutput = Task.CompletedTask;
 
     /// <param name="mainFile">application path relative of Netch\bin</param>
     /// <param name="redirectOutput"></param>
@@ -19,7 +25,9 @@ public abstract class Guard
     {
         RedirectOutput = redirectOutput;
 
-        var fileName = Path.GetFullPath($"bin\\{mainFile}");
+        var fileName = Path.IsPathRooted(mainFile)
+            ? mainFile
+            : Path.Combine(Global.NetchDir, "bin", mainFile);
 
         if (!File.Exists(fileName))
             throw new MessageException(i18N.Translate($"bin\\{mainFile} file not found!"));
@@ -53,73 +61,103 @@ public abstract class Guard
 
     private bool RedirectOutput { get; }
 
-    public Process Instance { get; }
+    public Process Instance { get; private set; }
 
     protected async Task StartGuardAsync(string argument, ProcessPriorityClass priority = ProcessPriorityClass.Normal)
     {
         State = State.Starting;
+        _startResult = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
 
-        _logFileStream = new FileStream(LogPath, FileMode.Create, FileAccess.Write, FileShare.Read, 4096, true);
-        _logStreamWriter = new StreamWriter(_logFileStream) { AutoFlush = true };
-
-        Instance.StartInfo.Arguments = argument;
-        Instance.Start();
-        Global.Job.AddProcess(Instance);
-
-        if (priority != ProcessPriorityClass.Normal)
-            Instance.PriorityClass = priority;
-
-        if (RedirectOutput)
+        try
         {
-            ReadOutputAsync(Instance.StandardOutput).Forget();
-            ReadOutputAsync(Instance.StandardError).Forget();
+            Directory.CreateDirectory(Path.Combine(Global.NetchDir, "logging"));
+            _logFileStream = new FileStream(LogPath, FileMode.Create, FileAccess.Write, FileShare.Read, 4096, true);
+            _logStreamWriter = new StreamWriter(_logFileStream) { AutoFlush = true };
 
-            if (!StartedKeywords.Any())
-            {
-                // Skip, No started keyword
-                State = State.Started;
-                return;
-            }
+            Instance.StartInfo.Arguments = argument;
+            Instance.Start();
+            _started = true;
+            Global.Job.AddProcess(Instance);
 
-            // wait ReadOutput change State
-            for (var i = 0; i < 1000; i++)
-            {
-                await Task.Delay(50);
-                switch (State)
-                {
-                    case State.Started:
-                        OnStarted();
-                        return;
-                    case State.Stopped:
-                        await StopGuardAsync();
-                        OnStartFailed();
-                        throw new MessageException($"{Name} 控制器启动失败");
-                }
-            }
+            if (priority != ProcessPriorityClass.Normal)
+                Instance.PriorityClass = priority;
+            else
+                ProcessTuning.Boost(Instance, Name);
 
-            await StopGuardAsync();
-            throw new MessageException($"{Name} 控制器启动超时");
+            if (RedirectOutput)
+                _readOutput = Task.WhenAll(ReadOutputAsync(Instance.StandardOutput), ReadOutputAsync(Instance.StandardError));
         }
+        catch
+        {
+            await StopGuardAsync();
+            throw;
+        }
+
+        if (!RedirectOutput || !StartedKeywords.Any())
+        {
+            State = State.Started;
+            OnStarted();
+            return;
+        }
+
+        var startResult = _startResult.Task;
+        var exited = Instance.WaitForExitAsync();
+        var timeout = Task.Delay(StartTimeout);
+        var finished = await Task.WhenAny(startResult, exited, timeout);
+
+        if (finished == startResult && await startResult)
+        {
+            OnStarted();
+            return;
+        }
+
+        await StopGuardAsync();
+        if (finished == timeout)
+            throw new MessageException($"{Name} 控制器启动超时");
+
+        OnStartFailed();
+        throw new MessageException($"{Name} 控制器启动失败");
     }
 
     private async Task ReadOutputAsync(TextReader reader)
     {
-        string? line;
-        while ((line = await reader.ReadLineAsync()) != null)
+        try
         {
-            await _logStreamWriter!.WriteLineAsync(line);
-            OnReadNewLine(line);
-
-            if (State == State.Starting)
+            string? line;
+            while ((line = await reader.ReadLineAsync()) != null)
             {
-                if (StartedKeywords.Any(s => line.Contains(s)))
-                    State = State.Started;
-                else if (FailedKeywords.Any(s => line.Contains(s)))
+                await _outputLock.WaitAsync();
+                try
                 {
-                    OnStartFailed();
-                    State = State.Stopped;
+                    var writer = _logStreamWriter;
+                    if (writer != null)
+                        await writer.WriteLineAsync(line);
+                }
+                finally
+                {
+                    _outputLock.Release();
+                }
+
+                OnReadNewLine(line);
+
+                if (State == State.Starting)
+                {
+                    if (StartedKeywords.Any(s => line.Contains(s)))
+                    {
+                        State = State.Started;
+                        _startResult?.TrySetResult(true);
+                    }
+                    else if (FailedKeywords.Any(s => line.Contains(s)))
+                    {
+                        State = State.Stopped;
+                        _startResult?.TrySetResult(false);
+                    }
                 }
             }
+        }
+        catch (Exception e) when (e is ObjectDisposedException or IOException or InvalidOperationException)
+        {
+            // The guarded process was stopped while its output was being read.
         }
     }
 
@@ -129,30 +167,65 @@ public abstract class Guard
     }
 
     protected async Task StopGuardAsync()
-    {       
+    {
+        await _stopLock.WaitAsync();
         try
         {
-            if (Instance is { HasExited: false })
+            State = State.Stopped;
+            _startResult?.TrySetResult(false);
+            try
             {
-                Instance.Kill();
-                await Instance.WaitForExitAsync();
+                if (_started && !Instance.HasExited)
+                {
+                    Instance.Kill(entireProcessTree: true);
+                    await Instance.WaitForExitAsync().WaitAsync(TimeSpan.FromSeconds(5));
+                }
             }
-        }
-        catch (Exception e)
-        {
-            Log.Error(e, "Stop {Name} failed", Instance.ProcessName);
+            catch (Exception e)
+            {
+                Log.Error(e, "Stop {Name} failed", Name);
+            }
+
+            try
+            {
+                await _readOutput.WaitAsync(TimeSpan.FromSeconds(5));
+            }
+            catch (TimeoutException)
+            {
+                Log.Warning("Timed out draining {Name} output", Name);
+            }
+            catch (Exception e)
+            {
+                Log.Error(e, "Read {Name} output failed", Name);
+            }
+
+            await _outputLock.WaitAsync();
+            try
+            {
+                var writer = _logStreamWriter;
+                _logStreamWriter = null;
+                if (writer != null)
+                    await writer.DisposeAsync();
+            }
+            finally
+            {
+                _outputLock.Release();
+                try
+                {
+                    if (_logFileStream != null)
+                        await _logFileStream.DisposeAsync();
+                }
+                finally
+                {
+                    _logFileStream = null;
+                    Instance.Dispose();
+                    _started = false;
+                }
+            }
         }
         finally
         {
-            if (_logStreamWriter != null)
-                await _logStreamWriter.DisposeAsync();
-
-            if (_logFileStream != null)
-                await _logFileStream.DisposeAsync();
-
-            Instance.Dispose();
-
-            State = State.Stopped;
+            _stopLock.Release();
         }
     }
 

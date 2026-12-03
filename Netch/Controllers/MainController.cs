@@ -82,6 +82,11 @@ public static class MainController
             {
                 Global.MainForm.StatusText(i18N.TranslateFormat("Starting {0}", ModeController.Name));
                 await ModeController.StartAsync(Socks5Server, mode);
+
+                // Process mode forwards game traffic on Redirector threads inside
+                // this process; keep it responsive while games load the CPU.
+                using var current = Process.GetCurrentProcess();
+                ProcessTuning.Boost(current, "Netch");
             }
         }
         catch (Exception e)
@@ -141,6 +146,9 @@ public static class MainController
 
         ServerController = null;
         ModeController = null;
+
+        using var current = Process.GetCurrentProcess();
+        ProcessTuning.Restore(current);
     }
 
     public static void PortCheck(ushort port, string portName, PortType portType = PortType.Both)
@@ -244,12 +252,14 @@ public static class MainController
         return Socks5ServerTestUtils.DiscoveryNatTypeAsync(Socks5Server, ctx);
     }
 
-    public static Task<int?> HttpConnectAsync(CancellationToken ctx = default)
+    public static async Task<int?> HttpConnectAsync(CancellationToken ctx = default)
     {
         Debug.Assert(Socks5Server != null, nameof(Socks5Server) + " != null");
         try
         {
-            return Socks5ServerTestUtils.HttpConnectAsync(Socks5Server, ctx);
+            // Await here: returning the task directly meant the catch blocks
+            // below never saw asynchronous failures.
+            return await Socks5ServerTestUtils.HttpConnectAsync(Socks5Server, ctx);
         }
         catch (OperationCanceledException)
         {
@@ -260,6 +270,6 @@ public static class MainController
             Log.Warning(e, "Unhandled Socks5ServerTestUtils.HttpConnectAsync Exception");
         }
 
-        return Task.FromResult<int?>(null);
+        return null;
     }
 }
