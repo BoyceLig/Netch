@@ -65,7 +65,7 @@ public static class MainController
             // Start Server Controller to get a local socks5 server
             Log.Debug("Server Information: {Data}", $"{server.ConfigType} {server.MaskedData()}");
 
-            ServerController = server.ConfigType is EConfigType.TUIC or EConfigType.Naive
+            ServerController = server.ConfigType is EConfigType.TUIC or EConfigType.Anytls or EConfigType.Naive
                 ? new SingboxController()
                 : new V2rayController();
             Global.MainForm.StatusText(i18N.TranslateFormat("Starting {0}", ServerController.Name));

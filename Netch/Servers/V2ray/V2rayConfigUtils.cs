@@ -256,7 +256,6 @@ public static class V2rayConfigUtils
 
                 TlsSettings4Ray tlsSettings = new()
                 {
-                    allowInsecure = server.AllowInsecure ?? Global.Settings.V2RayConfig.CoreBasicItem.DefAllowInsecure,
                     alpn = server.GetAlpn(),
                     fingerprint = server.Fingerprint.IsNullOrEmpty() ? Global.Settings.V2RayConfig.CoreBasicItem.DefFingerprint : server.Fingerprint,
                     echConfigList = server.EchConfigList,
@@ -285,12 +284,14 @@ public static class V2rayConfigUtils
                     }
                     tlsSettings.certificates = certsettings;
                     tlsSettings.disableSystemRoot = true;
-                    tlsSettings.allowInsecure = false;
                 }
                 else if (!server.CertSha.IsNullOrEmpty())
                 {
                     tlsSettings.pinnedPeerCertSha256 = server.CertSha;
-                    tlsSettings.allowInsecure = false;
+                }
+                else if (server.AllowInsecure ?? Global.Settings.V2RayConfig.CoreBasicItem.DefAllowInsecure)
+                {
+                    Log.Warning("Xray no longer supports skipping TLS certificate verification. Certificate verification is enabled; configure a trusted certificate or SHA-256 certificate pin for self-signed servers.");
                 }
                 streamSettings.tlsSettings = tlsSettings;
             }
