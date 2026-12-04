@@ -1,0 +1,30 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <TargetFramework>net8.0</TargetFramework>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <Nullable>enable</Nullable>
+    <UseAppHost>false</UseAppHost>
+    <CheckEolTargetFramework>false</CheckEolTargetFramework>
+    <DefaultItemExcludes>$(DefaultItemExcludes);obj/**;bin/**</DefaultItemExcludes>
+  </PropertyGroup>
+  <!-- Deliberately no app/package reference: every OS/native boundary is a test stub.
+       Controllers and routing/target parsing are compiled from current production sources. -->
+  <ItemGroup>
+    <Compile Include="..\..\Netch\Controllers\TUNController.cs" Link="Production\TUNController.cs" />
+    <Compile Include="..\..\Netch\Controllers\MainController.cs" Link="Production\MainController.cs" />
+    <Compile Include="..\..\Netch\Utils\RouteUtils.cs" Link="Production\RouteUtils.cs" />
+    <Compile Include="..\..\Netch\Utils\CoreConnectionTargets.cs" Link="Production\CoreConnectionTargets.cs" />
+    <Compile Include="..\..\Netch\Utils\ProxyUri.cs" Link="Production\ProxyUri.cs" />
+    <Compile Include="..\..\Netch\Models\Settings\TUNConfig.cs" Link="Production\TUNConfig.cs" />
+    <Compile Include="..\..\Netch\Models\Modes\Mode.cs" Link="Production\Mode.cs" />
+    <Compile Include="..\..\Netch\Models\Modes\ModeFeature.cs" Link="Production\ModeFeature.cs" />
+    <Compile Include="..\..\Netch\Models\Modes\ModeType.cs" Link="Production\ModeType.cs" />
+    <Compile Include="..\..\Netch\Models\Modes\TunMode\TunMode.cs" Link="Production\TunMode.cs" />
+    <Compile Include="..\..\Netch\Interfaces\IController.cs" Link="Production\IController.cs" />
+    <Compile Include="..\..\Netch\Interfaces\IModeController.cs" Link="Production\IModeController.cs" />
+    <Compile Include="..\..\Netch\Interfaces\IServerController.cs" Link="Production\IServerController.cs" />
+    <Compile Include="..\..\Netch\Enums\ECoreType.cs" Link="Production\ECoreType.cs" />
+    <Compile Include="..\..\Netch\Enums\EConfigType.cs" Link="Production\EConfigType.cs" />
+  </ItemGroup>
+</Project>

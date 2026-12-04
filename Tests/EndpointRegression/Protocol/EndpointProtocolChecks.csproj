@@ -1,0 +1,19 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <TargetFramework>net8.0</TargetFramework>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <Nullable>annotations</Nullable>
+    <EnableDefaultCompileItems>false</EnableDefaultCompileItems>
+  </PropertyGroup>
+  <ItemGroup>
+    <FrameworkReference Include="Microsoft.AspNetCore.App" />
+    <PackageReference Include="Google.Protobuf" Version="3.31.1" />
+    <PackageReference Include="Grpc.Tools" Version="2.71.0" PrivateAssets="all" />
+    <Protobuf Include="..\Fixtures\EndpointMessages.proto" GrpcServices="None" />
+    <Compile Include="Program.cs" />
+    <Compile Include="RealDaemonChecks.cs" />
+    <Compile Include="..\..\..\Netch\Services\EndpointAuthenticationProtocol.cs" Link="EndpointAuthenticationProtocol.cs" />
+    <Compile Include="..\..\..\Netch\Services\EndpointAuthenticationService.cs" Link="EndpointAuthenticationService.cs" />
+  </ItemGroup>
+</Project>

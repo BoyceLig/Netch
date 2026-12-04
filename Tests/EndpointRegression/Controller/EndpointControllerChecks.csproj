@@ -1,0 +1,21 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <TargetFramework>net8.0-windows</TargetFramework>
+    <UseWindowsForms>true</UseWindowsForms>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <Nullable>annotations</Nullable>
+    <EnableDefaultCompileItems>false</EnableDefaultCompileItems>
+  </PropertyGroup>
+  <ItemGroup>
+    <Compile Include="Program.cs" />
+    <Compile Include="ResourcesStub.cs" />
+    <Compile Include="DependencyStubs.cs" />
+    <Compile Include="..\..\..\Netch\Services\EndpointAuthenticationProtocol.cs" Link="EndpointAuthenticationProtocol.cs" />
+    <Compile Include="..\..\..\Netch\Services\EndpointAuthenticationService.cs" Link="EndpointAuthenticationService.cs" />
+    <Compile Include="..\..\..\Netch\Forms\EndpointAuthenticationForm.cs" Link="EndpointAuthenticationForm.cs" />
+    <Compile Include="..\..\..\Netch\Servers\Singbox\SingboxController.cs" Link="SingboxController.cs" />
+    <Compile Include="..\..\..\Netch\Utils\i18N.cs" Link="i18N.cs" />
+    <Content Include="..\..\..\Netch\Resources\zh-CN" Link="zh-CN" CopyToOutputDirectory="PreserveNewest" />
+  </ItemGroup>
+</Project>
