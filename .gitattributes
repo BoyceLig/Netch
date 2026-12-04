@@ -1,0 +1,2 @@
+# Preserve the exact upstream bytes used by the pinned license hash.
+/Other/mihomo/LICENSE -text

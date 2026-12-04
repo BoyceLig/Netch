@@ -21,12 +21,17 @@ param (
 	[bool]
 	$PublishReadyToRun = $False,
 
-	# Reuse complete component outputs only when explicitly requested. Local
-	# builds compile by default so stale managed or native binaries are never
-	# packaged accidentally.
+	# Reuse validated Other component caches. Managed and native app outputs
+	# have no source/recipe provenance and are always rebuilt before packaging.
 	[Parameter()]
 	[switch]
-	$UseCache
+	$UseCache,
+
+	# Inspect versions, architecture, features and source provenance only.
+	# This mode never creates a release or runs a build.
+	[Parameter()]
+	[switch]
+	$ValidateOnly
 )
 
 $ErrorActionPreference = 'Stop'
@@ -86,37 +91,31 @@ function Resolve-MSBuild {
 		return $command.Source
 	}
 
-	throw 'MSBuild not found. Install Visual Studio 2026 with the v145 C++ tools, or run from Developer PowerShell for VS.'
+	throw 'MSBuild not found. The native projects require Visual Studio with the v145 C++ tools.'
 }
 
-function Test-ShouldBuild {
-	param ([Parameter(Mandatory)][string[]] $Path)
+function Assert-NetchPackagePath {
+	param ([Parameter(Mandatory)][string] $Path)
 
-	if (-Not $UseCache) {
-		return $True
-	}
-
-	foreach ($item in $Path) {
-		if (-Not (Test-Path -LiteralPath $item -PathType Leaf)) {
-			return $True
+	$root = [IO.Path]::GetFullPath($PSScriptRoot).TrimEnd('\', '/')
+	$target = [IO.Path]::GetFullPath($Path).TrimEnd('\', '/')
+	# Never let an output cleanup remove the checkout, its ancestors, sources,
+	# or protected component caches. The normal top-level release is allowed.
+	foreach ($relative in @('', '.git', '.zcode', 'Other', 'Storage', 'Netch', 'Redirector', 'RouteHelper', 'Tests')) {
+		$protected = $root
+		if ($relative) { $protected = Join-Path $root $relative }
+		if ($target -eq $protected -or $protected.StartsWith($target + '\', [StringComparison]::OrdinalIgnoreCase) -or
+			($relative -and $target.StartsWith($protected + '\', [StringComparison]::OrdinalIgnoreCase))) {
+			throw "OutputPath overlaps protected build inputs or caches: $target"
 		}
 	}
-	return $False
-}
-
-function Test-AioDnsNeedsBuild {
-	$binary = '.\Other\release\aiodns.bin'
-	if (-Not (Test-Path -LiteralPath $binary -PathType Leaf)) {
-		return $True
+	if (Test-Path -LiteralPath $target) {
+		$item = Get-Item -LiteralPath $target -Force
+		if (-not $item.PSIsContainer -or ($item.Attributes -band [IO.FileAttributes]::ReparsePoint)) {
+			throw "OutputPath must be a regular directory: $target"
+		}
 	}
-
-	$sourceFiles = @(Get-ChildItem -LiteralPath '.\Other\aiodns' -File -Recurse -ErrorAction SilentlyContinue)
-	if ($sourceFiles.Count -eq 0) {
-		throw 'AioDNS sources are missing from .\Other\aiodns; cannot validate the existing aiodns.bin.'
-	}
-
-	$binaryTime = (Get-Item -LiteralPath $binary).LastWriteTimeUtc
-	return (@($sourceFiles | Where-Object { $_.LastWriteTimeUtc -gt $binaryTime }).Count -gt 0)
+	return $target
 }
 
 function Test-OtherArtifacts {
@@ -124,6 +123,7 @@ function Test-OtherArtifacts {
 		'.\Other\release\aiodns.bin'
 		'.\Other\release\GeoLite2-Country.mmdb'
 		'.\Other\release\libcronet.dll'
+		'.\Other\release\mihomo.exe'
 		'.\Other\release\pcap2socks.exe'
 		'.\Other\release\sing-box.exe'
 		'.\Other\release\wintun.dll'
@@ -133,133 +133,99 @@ function Test-OtherArtifacts {
 	return @($required | Where-Object { -Not (Test-Path -LiteralPath $_ -PathType Leaf) })
 }
 
-Push-Location (Split-Path $MyInvocation.MyCommand.Path -Parent)
+Push-Location $PSScriptRoot
 try {
+	. '.\Other\build.ps1' -UseCache:$UseCache -ValidateOnly:$ValidateOnly
+	# Reject mismatched cached cores before deleting or creating any output.
+	Assert-NetchCachedCores
+	if ($ValidateOnly) {
+		Assert-NetchOtherArtifacts
+		Write-Host 'Build inputs match the pinned core baseline and AioDNS source provenance.'
+		exit 0
+	}
+	$OutputPath = Assert-NetchPackagePath $OutputPath
+	Write-Host "Core baseline: Xray $($NetchCoreVersions.Xray.Version), sing-box $($NetchCoreVersions.SingBox.Version), Mihomo $($NetchCoreVersions.Mihomo.Version)"
+
+	$missingOther = @(Test-OtherArtifacts)
+	$otherNeedsBuild = (-Not $UseCache) -or ($missingOther.Count -gt 0) -or (-Not (Test-NetchAioDnsCache))
+	if ($otherNeedsBuild) {
+		Write-Host 'Building Other components'
+		Invoke-Native -Name 'Other build' -Command {
+			& '.\Other\build.ps1' -UseCache:$UseCache
+		}
+	}
+	Assert-NetchOtherArtifacts
+
+	if (-Not (Get-Command 'dotnet' -ErrorAction SilentlyContinue)) {
+		throw 'dotnet was not found; the managed app requires the .NET SDK.'
+	}
+	$msbuild = Resolve-MSBuild
+	Write-Host "Using MSBuild: $msbuild"
+	if ($UseCache) {
+		Write-Host 'App/native caches have no source provenance; rebuilding them even with -UseCache.'
+	}
+
+	Write-Host 'Building Netch from clean managed outputs'
+	Invoke-Native -Name 'dotnet clean' -Command {
+		dotnet clean -c $Configuration -r 'win-x64' -p:Platform='x64' '.\Netch\Netch.csproj'
+	}
+	Invoke-Native -Name 'dotnet publish' -Command {
+		dotnet publish `
+			-c $Configuration `
+			-r 'win-x64' `
+			-p:Platform='x64' `
+			-p:SelfContained=$SelfContained `
+			-p:PublishSingleFile=$PublishSingleFile `
+			-p:PublishReadyToRun=$PublishReadyToRun `
+			-p:PublishReadyToRunShowWarnings=$PublishReadyToRun `
+			-p:IncludeNativeLibrariesForSelfExtract=$SelfContained `
+			-o ".\Netch\bin\$Configuration" `
+			'.\Netch\Netch.csproj'
+	}
+	$netchOutput = ".\Netch\bin\$Configuration\Netch.exe"
+	if (-Not (Test-Path -LiteralPath $netchOutput -PathType Leaf)) {
+		throw "Netch publish did not produce required artifact: $netchOutput"
+	}
+
+	Write-Host 'Rebuilding Redirector'
+	Invoke-Native -Name 'msbuild Redirector' -Command {
+		& $msbuild -nologo -target:Rebuild -property:Configuration=$Configuration `
+			-property:Platform=x64 '.\Redirector\Redirector.vcxproj'
+	}
+	Write-Host 'Rebuilding RouteHelper'
+	Invoke-Native -Name 'msbuild RouteHelper' -Command {
+		& $msbuild -nologo -target:Rebuild -property:Configuration=$Configuration `
+			-property:Platform=x64 '.\RouteHelper\RouteHelper.vcxproj'
+	}
+	$nativeOutputs = @(
+		".\Redirector\bin\$Configuration\nfapi.dll"
+		".\Redirector\bin\$Configuration\Redirector.bin"
+		".\RouteHelper\bin\$Configuration\RouteHelper.bin"
+	)
+	foreach ($file in $nativeOutputs) {
+		if (-Not (Test-Path -LiteralPath $file -PathType Leaf)) {
+			throw "Native build did not produce required artifact: $file"
+		}
+	}
+
+	# Only replace a package after all builds and validation have succeeded.
 	if (Test-Path -LiteralPath $OutputPath) {
 		Remove-Item -Recurse -Force -LiteralPath $OutputPath
 	}
-	New-Item -ItemType Directory -Path $OutputPath | Out-Null
-
-	Push-Location $OutputPath
-	try {
-		New-Item -ItemType Directory -Name 'bin' | Out-Null
-		Copy-Item -Recurse -Force '..\Storage\i18n' '.'
-		Copy-Item -Recurse -Force '..\Storage\mode' '.'
-		Copy-Item -Force '..\Storage\stun.txt' 'bin'
-		Copy-Item -Force '..\Storage\nfdriver.sys' 'bin'
-		Copy-Item -Force '..\Storage\aiodns.conf' 'bin'
-		Copy-Item -Force '..\Storage\tun2socks-windows-amd64-v3.exe' 'bin'
-		Copy-Item -Force '..\Storage\README.md' 'bin'
+	New-Item -ItemType Directory -Path (Join-Path $OutputPath 'bin') -Force | Out-Null
+	Copy-Item -Recurse -Force (Join-Path $PSScriptRoot 'Storage\i18n') $OutputPath
+	Copy-Item -Recurse -Force (Join-Path $PSScriptRoot 'Storage\mode') $OutputPath
+	foreach ($name in @('stun.txt', 'nfdriver.sys', 'aiodns.conf', 'tun2socks-windows-amd64-v3.exe', 'README.md')) {
+		Copy-Item -LiteralPath (Join-Path $PSScriptRoot ('Storage\' + $name)) -Destination (Join-Path $OutputPath 'bin') -Force
 	}
-	finally {
-		Pop-Location
-	}
-
-	$missingOther = @(Test-OtherArtifacts)
-	$aiodnsNeedsBuild = Test-AioDnsNeedsBuild
-	$otherNeedsBuild = (-Not $UseCache) -or ($missingOther.Count -gt 0) -or $aiodnsNeedsBuild
-	if ($otherNeedsBuild) {
-		if (-Not (Get-Command 'go' -ErrorAction SilentlyContinue)) {
-			throw 'Other components include AioDNS, but Go was not found. Install Go and retry.'
-		}
-		if (-Not (Get-Command 'gcc' -ErrorAction SilentlyContinue)) {
-			throw 'Other components include AioDNS, but gcc was not found. Install MinGW-w64 and ensure gcc is on PATH, then retry.'
-		}
-		if (-Not (Test-Path -LiteralPath '.\Other\aiodns\go.mod' -PathType Leaf)) {
-			throw 'Other components include AioDNS, but .\Other\aiodns\go.mod is missing.'
-		}
-
-		Write-Host 'Building Other components'
-		Invoke-Native -Name 'Other build' -Command {
-			& '.\Other\build.ps1'
-		}
-	}
-
-	$missingOther = @(Test-OtherArtifacts)
-	if ($missingOther.Count -gt 0) {
-		throw "Other build did not produce required artifacts: $($missingOther -join ', ')"
-	}
-
-	Copy-Item -Force '.\Other\release\*.bin' "$OutputPath\bin"
-	Copy-Item -Force '.\Other\release\*.dll' "$OutputPath\bin"
-	Copy-Item -Force '.\Other\release\*.exe' "$OutputPath\bin"
-	Copy-Item -Force '.\Other\release\GeoLite2-Country.mmdb' "$OutputPath\bin"
-
-	$netchOutput = ".\Netch\bin\$Configuration\Netch.exe"
-	if (Test-ShouldBuild @($netchOutput)) {
-		if (-Not (Get-Command 'dotnet' -ErrorAction SilentlyContinue)) {
-			throw 'dotnet was not found; install the required .NET SDK and retry.'
-		}
-
-		Write-Host
-		Write-Host 'Building Netch'
-		Invoke-Native -Name 'dotnet publish' -Command {
-			dotnet publish `
-				-c $Configuration `
-				-r 'win-x64' `
-				-p:Platform='x64' `
-				-p:SelfContained=$SelfContained `
-				-p:PublishSingleFile=$PublishSingleFile `
-				-p:PublishReadyToRun=$PublishReadyToRun `
-				-p:PublishReadyToRunShowWarnings=$PublishReadyToRun `
-				-p:IncludeNativeLibrariesForSelfExtract=$SelfContained `
-				-o ".\Netch\bin\$Configuration" `
-				'.\Netch\Netch.csproj'
-		}
-	}
-	Copy-Item -Force $netchOutput $OutputPath
-
-	$redirectorOutputs = @(
-		".\Redirector\bin\$Configuration\nfapi.dll"
-		".\Redirector\bin\$Configuration\Redirector.bin"
-	)
-	$routeHelperOutputs = @(".\RouteHelper\bin\$Configuration\RouteHelper.bin")
-	$redirectorNeedsBuild = Test-ShouldBuild $redirectorOutputs
-	$routeHelperNeedsBuild = Test-ShouldBuild $routeHelperOutputs
-	if ($redirectorNeedsBuild -or $routeHelperNeedsBuild) {
-		$msbuild = Resolve-MSBuild
-		Write-Host "Using MSBuild: $msbuild"
-	}
-
-	if ($redirectorNeedsBuild) {
-		Write-Host
-		Write-Host 'Building Redirector'
-		Invoke-Native -Name 'msbuild Redirector' -Command {
-			& $msbuild `
-				-nologo `
-				-property:Configuration=$Configuration `
-				-property:Platform=x64 `
-				'.\Redirector\Redirector.vcxproj'
-		}
-	}
-	foreach ($file in $redirectorOutputs) {
-		if (-Not (Test-Path -LiteralPath $file -PathType Leaf)) {
-			throw "Redirector build did not produce required artifact: $file"
-		}
-		Copy-Item -Force $file "$OutputPath\bin"
-	}
-
-	if ($routeHelperNeedsBuild) {
-		Write-Host
-		Write-Host 'Building RouteHelper'
-		Invoke-Native -Name 'msbuild RouteHelper' -Command {
-			& $msbuild `
-				-nologo `
-				-property:Configuration=$Configuration `
-				-property:Platform=x64 `
-				'.\RouteHelper\RouteHelper.vcxproj'
-		}
-	}
-	foreach ($file in $routeHelperOutputs) {
-		if (-Not (Test-Path -LiteralPath $file -PathType Leaf)) {
-			throw "RouteHelper build did not produce required artifact: $file"
-		}
-		Copy-Item -Force $file "$OutputPath\bin"
-	}
-
-	if ($Configuration.Equals('Release')) {
-		Remove-Item -Force "$OutputPath\*.pdb" -ErrorAction SilentlyContinue
-		Remove-Item -Force "$OutputPath\*.xml" -ErrorAction SilentlyContinue
+	Copy-Item -Force '.\Other\release\*.bin' (Join-Path $OutputPath 'bin')
+	Copy-Item -Force '.\Other\release\*.dll' (Join-Path $OutputPath 'bin')
+	Copy-Item -Force '.\Other\release\*.exe' (Join-Path $OutputPath 'bin')
+	Copy-Item -Force '.\Other\release\GeoLite2-Country.mmdb' (Join-Path $OutputPath 'bin')
+	Copy-Item -LiteralPath (Join-Path $NetchOtherRoot $NetchCoreVersions.Mihomo.LicenseFile) -Destination (Join-Path $OutputPath 'bin\mihomo.LICENSE.txt') -Force
+	Copy-Item -LiteralPath $netchOutput -Destination $OutputPath -Force
+	foreach ($file in $nativeOutputs) {
+		Copy-Item -LiteralPath $file -Destination (Join-Path $OutputPath 'bin') -Force
 	}
 }
 catch {

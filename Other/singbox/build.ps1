@@ -1,98 +1,74 @@
-﻿# 强制UTF8编码，避免解析错误
-[Console]::InputEncoding = [System.Text.Encoding]::UTF8
-[Console]::OutputEncoding = [System.Text.Encoding]::UTF8
+param (
+    [switch] $ValidateOnly,
+    [string] $ArtifactDirectory = (Join-Path $PSScriptRoot '..\release')
+)
 
 $ErrorActionPreference = 'Stop'
-$scriptRoot = Split-Path $MyInvocation.MyCommand.Path -Parent
+. (Join-Path $PSScriptRoot '..\build.ps1') -ValidateOnly:$ValidateOnly
 $exitCode = 0
 $workRoot = $null
+$ArtifactDirectory = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($ArtifactDirectory)
 
-Push-Location $scriptRoot
+Push-Location $PSScriptRoot
 try {
-    $repoOwner = 'SagerNet'
-    $repoName = 'sing-box'
-    $releaseUri = "https://api.github.com/repos/$repoOwner/$repoName/releases/latest"
-    $targetReleaseDir = Join-Path $scriptRoot '..\release'
-
-    # Keep downloads and extraction outside the repository in a new, empty
-    # directory. The archive is inspected only; no downloaded file is run.
-    $workRoot = Join-Path ([IO.Path]::GetTempPath()) ('netch-singbox-' + [Guid]::NewGuid().ToString('N'))
-    New-Item -ItemType Directory -Path $workRoot -ErrorAction Stop | Out-Null
-    $downloadDir = Join-Path $workRoot 'download'
-    $extractDir = Join-Path $workRoot 'extract'
-    New-Item -ItemType Directory -Path $downloadDir -ErrorAction Stop | Out-Null
-    New-Item -ItemType Directory -Path $extractDir -ErrorAction Stop | Out-Null
-
-    [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
-    Write-Host 'Fetching latest sing-box release metadata...'
-    $latestRelease = Invoke-RestMethod -Uri $releaseUri -UseBasicParsing -ErrorAction Stop
-    $tagName = [string]$latestRelease.tag_name
-    if ([string]::IsNullOrWhiteSpace($tagName)) {
-        throw 'The sing-box release metadata did not contain a tag name.'
+    $baseline = $NetchCoreVersions.SingBox
+    $targetExe = Join-Path $ArtifactDirectory 'sing-box.exe'
+    if (Test-Path -LiteralPath $targetExe -PathType Leaf) {
+        Assert-NetchCoreArtifacts singbox $ArtifactDirectory
+        Write-Host "Using validated sing-box $($baseline.Version) cache: $targetExe"
     }
-
-    $version = $tagName.TrimStart('v', 'V')
-    try {
-        $parsedVersion = [Version]$version
+    elseif ($ValidateOnly) {
+        throw "sing-box cache is missing: $targetExe"
     }
-    catch {
-        throw "Unsupported sing-box release tag: $tagName"
+    else {
+        $workRoot = Join-Path ([IO.Path]::GetTempPath()) ('netch-singbox-' + [Guid]::NewGuid().ToString('N'))
+        $downloadDir = Join-Path $workRoot 'download'
+        $extractDir = Join-Path $workRoot 'extract'
+        $verifyDir = Join-Path $workRoot 'verify'
+        New-Item -ItemType Directory -Path $downloadDir, $extractDir, $verifyDir | Out-Null
+        $archivePath = Join-Path $downloadDir $baseline.Asset
+        $downloadUri = "$($baseline.DownloadBase)/$($baseline.Tag)/$($baseline.Asset)"
+        [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
+        Write-Host "Downloading pinned sing-box $($baseline.Version)..."
+        Invoke-WebRequest -Uri $downloadUri -OutFile $archivePath -UseBasicParsing -ErrorAction Stop
+        $archiveHash = (Get-FileHash -LiteralPath $archivePath -Algorithm SHA256).Hash.ToLowerInvariant()
+        if ($archiveHash -ne $baseline.ArchiveSHA256) { throw 'sing-box archive does not match the pinned publisher SHA256.' }
+        Expand-Archive -LiteralPath $archivePath -DestinationPath $extractDir -ErrorAction Stop
+        $executables = @(Get-ChildItem -LiteralPath $extractDir -Filter 'sing-box.exe' -File -Recurse)
+        if ($executables.Count -ne 1) { throw 'Expected exactly one sing-box.exe in the pinned archive.' }
+        $candidate = $executables[0]
+        $companionDlls = @(Get-ChildItem -LiteralPath $candidate.DirectoryName -Filter '*.dll' -File)
+        foreach ($name in $baseline.CompanionDlls) {
+            $requiredDll = @(Get-ChildItem -LiteralPath $extractDir -Filter $name -File -Recurse)
+            if ($requiredDll.Count -ne 1) { throw "Expected exactly one required $name in the pinned archive." }
+            if ($requiredDll[0].FullName -notin $companionDlls.FullName) { $companionDlls += $requiredDll[0] }
+        }
+        Copy-Item -LiteralPath $candidate.FullName -Destination (Join-Path $verifyDir 'sing-box.exe')
+        foreach ($dll in $companionDlls) {
+            Assert-NetchPE $dll.FullName -Dll
+            Copy-Item -LiteralPath $dll.FullName -Destination (Join-Path $verifyDir $dll.Name)
+        }
+        Assert-NetchCoreArtifacts singbox $verifyDir
+        # Preserve any existing companion DLL. A partial cache may be completed
+        # only when its DLLs match the validated pinned archive byte-for-byte.
+        foreach ($dll in $companionDlls) {
+            $targetDll = Join-Path $ArtifactDirectory $dll.Name
+            if ((Test-Path -LiteralPath $targetDll) -and
+                (Get-FileHash -LiteralPath $targetDll -Algorithm SHA256).Hash -ne
+                (Get-FileHash -LiteralPath $dll.FullName -Algorithm SHA256).Hash) {
+                throw "Refusing to replace an existing companion DLL: $targetDll"
+            }
+        }
+        New-Item -ItemType Directory -Path $ArtifactDirectory -Force | Out-Null
+        if (Test-Path -LiteralPath $targetExe) { throw "Refusing to replace an existing sing-box binary: $targetExe" }
+        foreach ($dll in $companionDlls) {
+            $targetDll = Join-Path $ArtifactDirectory $dll.Name
+            if (-not (Test-Path -LiteralPath $targetDll)) { Copy-Item -LiteralPath $dll.FullName -Destination $targetDll }
+        }
+        Copy-Item -LiteralPath (Join-Path $verifyDir 'sing-box.exe') -Destination $targetExe
+        Assert-NetchCoreArtifacts singbox $ArtifactDirectory
+        Write-Host "Installed validated sing-box $($baseline.Version) and companion DLLs in $ArtifactDirectory"
     }
-    if ($parsedVersion -lt [Version]'1.13.0') {
-        throw "sing-box $version is too old for Naive support; version 1.13.0 or newer is required."
-    }
-
-    $assetName = "sing-box-$version-windows-amd64.zip"
-    $asset = @($latestRelease.assets | Where-Object { $_.name -eq $assetName }) | Select-Object -First 1
-    if (-Not $asset -or [string]::IsNullOrWhiteSpace([string]$asset.browser_download_url)) {
-        throw "Failed to find the official Windows amd64 asset $assetName in release $tagName."
-    }
-
-    $archivePath = Join-Path $downloadDir $assetName
-    Write-Host "Downloading $assetName..."
-    Invoke-WebRequest -Uri $asset.browser_download_url -OutFile $archivePath -UseBasicParsing -ErrorAction Stop
-    if (-Not (Test-Path -LiteralPath $archivePath -PathType Leaf)) {
-        throw "Download failed: $archivePath was not created."
-    }
-
-    Write-Host 'Extracting sing-box archive...'
-    Expand-Archive -LiteralPath $archivePath -DestinationPath $extractDir -Force -ErrorAction Stop
-
-    $archiveExe = Get-ChildItem -LiteralPath $extractDir -Filter 'sing-box.exe' -File -Recurse |
-        Select-Object -First 1
-    if (-Not $archiveExe) {
-        throw "Extraction failed: sing-box.exe was not found in $assetName."
-    }
-
-    # Windows Naive support requires libcronet.dll next to sing-box.exe. Copy
-    # every DLL shipped beside the official executable, plus libcronet.dll if
-    # the archive places it elsewhere, so future companion DLLs are retained.
-    $companionDlls = @(Get-ChildItem -LiteralPath $archiveExe.DirectoryName -Filter '*.dll' -File)
-    $cronet = Get-ChildItem -LiteralPath $extractDir -Filter 'libcronet.dll' -File -Recurse |
-        Select-Object -First 1
-    if (-Not $cronet) {
-        throw "The official $assetName archive does not contain required libcronet.dll."
-    }
-    if (-Not (@($companionDlls | Where-Object { $_.FullName -eq $cronet.FullName }).Count)) {
-        $companionDlls += $cronet
-    }
-
-    New-Item -ItemType Directory -Path $targetReleaseDir -Force | Out-Null
-    $targetExePath = Join-Path $targetReleaseDir 'sing-box.exe'
-    Copy-Item -LiteralPath $archiveExe.FullName -Destination $targetExePath -Force -ErrorAction Stop
-    foreach ($dll in $companionDlls) {
-        Copy-Item -LiteralPath $dll.FullName -Destination (Join-Path $targetReleaseDir $dll.Name) -Force -ErrorAction Stop
-    }
-
-    if (-Not (Test-Path -LiteralPath $targetExePath -PathType Leaf)) {
-        throw "Failed to install sing-box.exe at $targetExePath."
-    }
-    $targetCronetPath = Join-Path $targetReleaseDir 'libcronet.dll'
-    if (-Not (Test-Path -LiteralPath $targetCronetPath -PathType Leaf)) {
-        throw "Failed to install required libcronet.dll at $targetCronetPath."
-    }
-
-    Write-Host "Success: sing-box $version and companion DLLs installed in $targetReleaseDir"
 }
 catch {
     Write-Host "sing-box build failed: $($_.Exception.Message)" -ForegroundColor Red
@@ -104,5 +80,4 @@ finally {
     }
     Pop-Location
 }
-
 exit $exitCode
