@@ -512,17 +512,17 @@ public static class Utils
             return result;
         }
 
-        var parts = query[1..].Split('&', StringSplitOptions.RemoveEmptyEntries);
+        var parts = (query.StartsWith('?') ? query[1..] : query).Split('&', StringSplitOptions.RemoveEmptyEntries);
         foreach (var part in parts)
         {
-            var keyValue = part.Split('=');
-            if (keyValue.Length != 2)
+            var separator = part.IndexOf('=');
+            if (separator <= 0)
             {
                 continue;
             }
 
-            var key = Uri.UnescapeDataString(keyValue.First());
-            var val = Uri.UnescapeDataString(keyValue.Last());
+            var key = Uri.UnescapeDataString(part[..separator]);
+            var val = Uri.UnescapeDataString(part[(separator + 1)..]);
 
             if (result[key] is null)
             {

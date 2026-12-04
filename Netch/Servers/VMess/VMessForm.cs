@@ -9,18 +9,19 @@ public class VMessForm : ServerForm
     public VMessForm(VMessServer? server = default)
     {
         server ??= new VMessServer();
-        Server = server;
+        server = EditServer(server);
 
         CreateTextBox("UserId", "User ID", s => true, s => server.Password = s, server.Password);
-        CreateTextBox("AlterId", "Alter ID", s => int.TryParse(s, out _), s => server.ProtoExtra.AlterId = int.Parse(s), server.ProtoExtra.AlterId.ToString(), 76);
-        CreateTextBox("Encryption", "Encryption", s=>true, s => server.ProtoExtra.VlessEncryption = s, server.ProtoExtra.VlessEncryption);
+        CreateTextBox("AlterId", "Alter ID", s => string.IsNullOrEmpty(s) || int.TryParse(s, out var value) && value >= 0,
+            s => server.ProtoExtra.AlterId = int.TryParse(s, out var value) ? value : null, server.ProtoExtra.AlterId.ToString(), 76);
+        CreateTextBox("Encryption", "Encryption", s => true, s => server.ProtoExtra.VmessSecurity = s, server.ProtoExtra.VmessSecurity);
         CreateComboBox("UseMux",
             "Use Mux",
             Constants.AllowInsecure,
             s => server.MuxEnabled = s switch { "" => null, "true" => true, "false" => false, _ => null },
             server.MuxEnabled?.ToString().ToLower() ?? "");
 
-        CreateComboBox("Network", "Network", Constants.Networks, s => server.Network = s, server.Network);
+        CreateTransportComboBox(s => server.Network = s, server.Network);
         CreateComboBox("FakeType", "Fake Type", Constants.AllHeaderTypes, s => server.HeaderType = s, server.HeaderType);
         CreateTextBox("Host", "Host", s => true, s => server.RequestHost = s, server.RequestHost);
         CreateTextBox("Path", "Path", s => true, s => server.Path = s, server.Path);

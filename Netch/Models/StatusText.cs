@@ -37,9 +37,9 @@ public static class StatusPortInfoText
         }
     }
 
-    public static void UpdateShareLan()
+    public static void UpdateShareLan(bool loopbackOnly = false)
     {
-        _shareLan = Global.Settings.LocalAddress != "127.0.0.1";
+        _shareLan = !loopbackOnly && Global.Settings.LocalAddress != "127.0.0.1";
     }
 
     public static void Reset()

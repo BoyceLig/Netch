@@ -16,13 +16,13 @@ public class BindingForm : Form
 
     protected virtual void BindTextBox<T>(TextBoxBase control, Func<T, bool> check, Action<T> save, object value)
     {
-        control.Text = value.ToString();
+        control.Text = value?.ToString() ?? string.Empty;
         _checkActions.Add(control,
             s =>
             {
                 try
                 {
-                    return check((T)Convert.ChangeType(s, typeof(T)));
+                    return check(ParseValue<T>(s));
                 }
                 catch
                 {
@@ -30,7 +30,20 @@ public class BindingForm : Form
                 }
             });
 
-        _saveActions.Add(control, c => save((T)Convert.ChangeType(((TextBoxBase)c).Text, typeof(T))));
+        _saveActions.Add(control, c => save(ParseValue<T>(((TextBoxBase)c).Text)));
+    }
+
+    private static T ParseValue<T>(string text)
+    {
+        var nullableType = Nullable.GetUnderlyingType(typeof(T));
+        if (nullableType != null && string.IsNullOrWhiteSpace(text))
+            return default;
+        var type = nullableType ?? typeof(T);
+        if (type == typeof(string))
+            return (T)(object)text;
+        return (T)(type.IsEnum
+            ? Enum.Parse(type, text, true)
+            : Convert.ChangeType(text.Trim(), type, System.Globalization.CultureInfo.InvariantCulture));
     }
 
     protected void BindCheckBox(CheckBox control, Action<bool> save, bool value)
@@ -46,6 +59,18 @@ public class BindingForm : Form
         _saveActions.Add(control, c => save(((SyncGlobalCheckBox)c).Value));
     }
 
+    protected void BindNullableCheckBox(CheckBox control, Action<bool?> save, bool? value)
+    {
+        control.ThreeState = true;
+        control.CheckState = value.HasValue ? value.Value ? CheckState.Checked : CheckState.Unchecked : CheckState.Indeterminate;
+        _saveActions.Add(control, c => save(((CheckBox)c).CheckState switch
+        {
+            CheckState.Indeterminate => null,
+            CheckState.Checked => true,
+            _ => false
+        }));
+    }
+
     protected void BindRadioBox(RadioButton control, Action<bool> save, bool value)
     {
         control.Checked = value;
@@ -57,7 +82,10 @@ public class BindingForm : Form
         if (comboBox.DropDownStyle != ComboBoxStyle.DropDownList)
             throw new ArgumentOutOfRangeException();
 
-        var tagItems = values.Select(o => new TagItem<T>(o, o.ToString()!)).ToArray();
+        var choices = values.ToList();
+        if (!choices.Contains(value))
+            choices.Add(value);
+        var tagItems = choices.Select(o => new TagItem<T>(o, o?.ToString() ?? string.Empty)).ToArray();
         comboBox.Items.AddRange(tagItems.Cast<object>().ToArray());
 
         comboBox.ValueMember = nameof(TagItem<T>.Value);

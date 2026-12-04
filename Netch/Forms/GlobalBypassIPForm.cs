@@ -7,8 +7,13 @@ namespace Netch.Forms;
 [Fody.ConfigureAwait(true)]
 public partial class GlobalBypassIPForm : Form
 {
-    public GlobalBypassIPForm()
+    private readonly List<string> _bypassIPs;
+    private readonly bool _saveImmediately;
+
+    public GlobalBypassIPForm(List<string>? bypassIPs = null)
     {
+        _bypassIPs = bypassIPs ?? Global.Settings.TUNTAP.BypassIPs;
+        _saveImmediately = bypassIPs == null;
         InitializeComponent();
         Icon = Resources.icon;
     }
@@ -17,7 +22,7 @@ public partial class GlobalBypassIPForm : Form
     {
         i18N.TranslateForm(this);
 
-        IPListBox.Items.AddRange(Global.Settings.TUNTAP.BypassIPs.Cast<object>().ToArray());
+        IPListBox.Items.AddRange(_bypassIPs.Cast<object>().ToArray());
 
         for (var i = 32; i >= 1; i--)
             PrefixComboBox.Items.Add(i);
@@ -50,12 +55,16 @@ public partial class GlobalBypassIPForm : Form
 
     private async void ControlButton_Click(object sender, EventArgs e)
     {
-        Global.Settings.TUNTAP.BypassIPs.Clear();
+        _bypassIPs.Clear();
         foreach (var ip in IPListBox.Items)
-            Global.Settings.TUNTAP.BypassIPs.Add((string)ip);
+            _bypassIPs.Add((string)ip);
 
-        await Configuration.SaveAsync();
-        MessageBoxX.Show(i18N.Translate("Saved"));
+        if (_saveImmediately)
+        {
+            await Configuration.SaveAsync();
+            MessageBoxX.Show(i18N.Translate("Saved"));
+        }
+        DialogResult = DialogResult.OK;
         Close();
     }
 }

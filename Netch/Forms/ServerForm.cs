@@ -1,610 +1,453 @@
-﻿using Netch.Enums;
+using System.ComponentModel;
+using Netch.Enums;
 using Netch.Models;
 using Netch.Properties;
+using Netch.Servers;
 using Netch.Utils;
-using System.ComponentModel;
 
 namespace Netch.Forms;
 
-[DesignerCategory(@"Code")]
+[DesignerCategory("Code")]
 [Fody.ConfigureAwait(true)]
 public abstract class ServerForm : Form
 {
-    private const int ControlLineHeight = 28;
     private const int InputBoxWidth = 294;
-
     private readonly Dictionary<Control, Func<string, bool>> _checkActions = new();
-
     private readonly Dictionary<Control, Action<object>> _saveActions = new();
+    private readonly Dictionary<Control, object> _initialValues = new();
+    private readonly HashSet<Control> _inactiveFields = new();
+    private readonly TableLayoutPanel _fields = new() { AutoSize = true, Dock = DockStyle.Top, ColumnCount = 2, Padding = new Padding(8) };
+    private readonly TabControl _tabs = new() { Dock = DockStyle.Fill };
+    private readonly TabPage _basicTab = new("节点 / TLS / 传输");
+    private readonly ComboBox _coreComboBox = new() { Name = "CoreComboBox", DropDownStyle = ComboBoxStyle.DropDownList, Dock = DockStyle.Fill };
+    private readonly Label _coreNote = new() { AutoSize = true, MaximumSize = new Size(850, 0) };
+    private readonly Label _echNote = new() { AutoSize = true, MaximumSize = new Size(650, 0), ForeColor = Color.DarkOrange };
+    private readonly Label _error = new() { AutoSize = true, MaximumSize = new Size(850, 0), ForeColor = Color.Firebrick };
+    private readonly ComboBox _tls;
+    private readonly ComboBox _fingerprint;
+    private readonly ComboBox _alpn;
+    private readonly ComboBox _allowInsecure;
+    private readonly ComboBox _echForceQuery;
+    private ComboBox? _network;
+    private readonly TextBox _port;
+    private readonly TextBox _sni;
+    private readonly TextBox _publicKey;
+    private readonly TextBox _shortId;
+    private readonly TextBox _spiderX;
+    private readonly TextBox _mldsa65Verify;
+    private readonly TextBox _echConfigList;
+    private CoreOptionsEditor _xrayEditor;
+    private CoreOptionsEditor _singboxEditor;
+    private TabPage _xrayTab;
+    private TabPage _singboxTab;
+    private Server _source;
+    private Server _server;
+    private bool _initialized;
+    private bool _updatingTransport;
+    private bool _saved;
 
-    private int _controlLines = 13;
-    private Label AddressLabel;
-    protected TextBox AddressTextBox;
-
-    private readonly IContainer components = null;
-
-    private GroupBox ConfigurationGroupBox;
-    private Label PortLabel;
-    private TextBox PortTextBox;
-    private Label RemarkLabel;
-    protected TextBox RemarkTextBox;
-
-    private Label TLSSecureLable, SniLable, FingerprintLable, PublicKeyLable, ShortIdLable, SpiderXLable, Mldsa65VerifyLable, AlpnLable, allowInsecureLable, EchConfigListLable, EchForceQueryLable;
-    private ComboBox TLSSecureComboBox, FingerprintComboBox, AlpnComboBox, allowInsecureComboBox, EchForceQueryComboBox;
-    private TextBox SniTextBox, PublicKeyTextBox, ShortIdTextBox, SpiderXTextBox, Mldsa65VerifyTextBox, EchConfigListTextBox;
     protected ServerForm()
     {
-        InitializeComponent();
+        AutoScaleDimensions = new SizeF(96, 96);
+        AutoScaleMode = AutoScaleMode.Dpi;
+        ClientSize = new Size(760, 700);
+        MinimumSize = new Size(620, 500);
+        Font = new Font("微软雅黑", 9F, FontStyle.Regular, GraphicsUnit.Point, 134);
+        Icon = Icon.FromHandle(Resources.Netch.GetHicon());
+        StartPosition = FormStartPosition.CenterParent;
+        Padding = new Padding(8);
+        Name = "ServerForm";
+        _fields.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 170));
+        _fields.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
 
-        _checkActions.Add(RemarkTextBox, s => true);
-        _saveActions.Add(RemarkTextBox, s => Server.Remarks = (string)s);
+        var layout = new TableLayoutPanel { Dock = DockStyle.Fill, ColumnCount = 1, RowCount = 5 };
+        layout.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
+        layout.RowStyles.Add(new RowStyle(SizeType.AutoSize));
+        layout.RowStyles.Add(new RowStyle(SizeType.AutoSize));
+        layout.RowStyles.Add(new RowStyle(SizeType.Percent, 100));
+        layout.RowStyles.Add(new RowStyle(SizeType.AutoSize));
+        layout.RowStyles.Add(new RowStyle(SizeType.AutoSize));
+        var coreLine = new TableLayoutPanel { AutoSize = true, Dock = DockStyle.Top, ColumnCount = 2 };
+        coreLine.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
+        coreLine.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
+        coreLine.Controls.Add(new Label { AutoSize = true, Text = "运行核心", Anchor = AnchorStyles.Left }, 0, 0);
+        coreLine.Controls.Add(_coreComboBox, 1, 0);
+        layout.Controls.Add(coreLine, 0, 0);
+        layout.Controls.Add(_coreNote, 0, 1);
+        layout.Controls.Add(_tabs, 0, 2);
+        layout.Controls.Add(_error, 0, 3);
+        var buttons = new FlowLayoutPanel { AutoSize = true, Dock = DockStyle.Fill, FlowDirection = FlowDirection.RightToLeft };
+        var save = new Button { Name = "ControlButton", Text = "保存", AutoSize = true };
+        var cancel = new Button { Name = "CancelButton", Text = "取消", AutoSize = true, DialogResult = DialogResult.Cancel };
+        save.Click += ControlButton_Click;
+        buttons.Controls.Add(save);
+        buttons.Controls.Add(cancel);
+        AcceptButton = save;
+        CancelButton = cancel;
+        layout.Controls.Add(buttons, 0, 4);
+        Controls.Add(layout);
+        var scroll = new Panel { Dock = DockStyle.Fill, AutoScroll = true };
+        scroll.Controls.Add(_fields);
+        _basicTab.Controls.Add(scroll);
+        _tabs.TabPages.Add(_basicTab);
 
-        _checkActions.Add(AddressTextBox, s => s != string.Empty);
-        _saveActions.Add(AddressTextBox, s => Server.Address = (string)s);
-
-        _checkActions.Add(PortTextBox, s => ushort.TryParse(s, out var port) && port != 0);
-        _saveActions.Add(PortTextBox, s => Server.Port = ushort.Parse((string)s));
-
-        _checkActions.Add(SniTextBox, s => true);
-        _saveActions.Add(SniTextBox, s => Server.Sni = (string)s);
-
-        _checkActions.Add(PublicKeyTextBox, s => true);
-        _saveActions.Add(PublicKeyTextBox, s => Server.PublicKey = (string)s);
-
-        _checkActions.Add(ShortIdTextBox, s => true);
-        _saveActions.Add(ShortIdTextBox, s => Server.ShortId = (string)s);
-
-        _checkActions.Add(SpiderXTextBox, s => true);
-        _saveActions.Add(SpiderXTextBox, s => Server.SpiderX = (string)s);
-
-        _checkActions.Add(Mldsa65VerifyTextBox, s => true);
-        _saveActions.Add(Mldsa65VerifyTextBox, s => Server.Mldsa65Verify = (string)s);
-
-        _checkActions.Add(EchConfigListTextBox, s => true);
-        _saveActions.Add(EchConfigListTextBox, s => Server.EchConfigList = (string)s);
-
-        _saveActions.Add(TLSSecureComboBox, s => Server.StreamSecurity = (string)s);
-        _saveActions.Add(FingerprintComboBox, s => Server.Fingerprint = (string)s);
-        _saveActions.Add(AlpnComboBox, s => Server.Alpn = (string)s);
-        _saveActions.Add(allowInsecureComboBox, s => Server.AllowInsecure = (string)s switch
-        {
-            "" => null,
-            "true" => true,
-            "false" => false,
-            _ => null
-        });
-        _saveActions.Add(EchForceQueryComboBox, s => Server.EchConfigList = (string)s);
-
-
+        (_, RemarkTextBox) = CreateTextBox("Remark", "备注", _ => true, value => Server.Remarks = value, "");
+        (_, AddressTextBox) = CreateTextBox("Address", "地址", _ => true, value => Server.Address = value, "");
+        (_, _port) = CreateTextBox("Port", "端口（1–65535；原生端点可留空）", _ => true,
+            value => Server.Port = string.IsNullOrWhiteSpace(value) ? 0 : ushort.Parse(value), "", 100);
+        _tls = AddComboBox("TLSSecure", "TLS 安全类型", Constants.TLSSecure, value => Server.StreamSecurity = value, "");
+        (_, _sni) = CreateTextBox("Sni", "服务器名称 SNI", _ => true, value => Server.Sni = value, "");
+        _fingerprint = AddComboBox("Fingerprint", "客户端指纹", Constants.Fingerprints, value => Server.Fingerprint = value, "", editable: true);
+        (_, _publicKey) = CreateTextBox("PublicKey", "REALITY 公钥", _ => true, value => Server.PublicKey = value, "");
+        (_, _shortId) = CreateTextBox("ShortId", "REALITY Short ID", _ => true, value => Server.ShortId = value, "");
+        (_, _spiderX) = CreateTextBox("SpiderX", "REALITY SpiderX", _ => true, value => Server.SpiderX = value, "");
+        (_, _mldsa65Verify) = CreateTextBox("Mldsa65Verify", "ML-DSA-65 验证值", _ => true, value => Server.Mldsa65Verify = value, "");
+        _alpn = AddComboBox("Alpn", "ALPN", Constants.Alpn, value => Server.Alpn = value, "", editable: true);
+        _allowInsecure = AddComboBox("allowInsecure", "跳过证书验证（旧字段）", Constants.AllowInsecure,
+            value => Server.AllowInsecure = value switch { "true" => true, "false" => false, _ => null }, "");
+        (_, _echConfigList) = CreateTextBox("EchConfigList", "ECH 配置列表", _ => true, value => Server.EchConfigList = value, "");
+        _echForceQuery = AddComboBox("EchForceQuery", "ECH 强制查询（旧字段）", Constants.EchForceQuerys, value => Server.EchForceQuery = value, "", editable: true);
+        AddRow(new Label(), _echNote);
+        _coreComboBox.SelectedIndexChanged += (_, _) => UpdateCoreNotice();
     }
 
     protected abstract EConfigType TypeName { get; }
 
-    protected Server Server { get; set; }
-
-    public new void ShowDialog()
+    /// <summary>The isolated draft; callers may read the accepted node after ShowDialog returns OK.</summary>
+    public Server Server
     {
-        AfterFactor();
-        base.ShowDialog();
+        get => _server;
+        protected set
+        {
+            ArgumentNullException.ThrowIfNull(value);
+            _source = value;
+            _server = CloneServer(value);
+        }
     }
 
-    public new void Show()
+    /// <summary>Protocol save callbacks must capture this draft, never the constructor's input node.</summary>
+    protected T EditServer<T>(T source) where T : Server
     {
-        AfterFactor();
-        base.Show();
+        Server = source;
+        return (T)Server;
     }
 
-    private void AfterFactor()
+    private static Server CloneServer(Server source)
     {
-        Text = TypeName.ToString() ?? string.Empty;
+        var clone = (Server)source.Clone();
+        if (clone is SocksServer socks)
+            socks.RemoteHosts = socks.RemoteHosts?.ToArray();
+        return clone;
+    }
 
+    protected override void OnLoad(EventArgs e)
+    {
+        InitializeValues();
+        base.OnLoad(e);
+    }
+
+    private void InitializeValues()
+    {
+        if (_initialized)
+            return;
+        _initialized = true;
+        Text = TypeName + " 节点配置";
         RemarkTextBox.Text = Server.Remarks;
         AddressTextBox.Text = Server.Address;
-        PortTextBox.Text = Server.Port.ToString();
-        TLSSecureComboBox.SelectedIndex = Constants.TLSSecure.IndexOf(Server.StreamSecurity);
-        SniTextBox.Text = Server.Sni;
-        FingerprintComboBox.SelectedIndex = Constants.Fingerprints.IndexOf(Server.Fingerprint);
-        PublicKeyTextBox.Text = Server.PublicKey;
-        ShortIdTextBox.Text = Server.ShortId;
-        SpiderXTextBox.Text = Server.SpiderX;
-        Mldsa65VerifyTextBox.Text = Server.Mldsa65Verify;
-        AlpnComboBox.SelectedIndex = Constants.Alpn.IndexOf(Server.Alpn);
-        allowInsecureComboBox.SelectedIndex = Server.AllowInsecure switch
+        _port.Text = Server.Port.ToString();
+        SetComboValue(_tls, Server.StreamSecurity);
+        _sni.Text = Server.Sni;
+        SetComboValue(_fingerprint, Server.Fingerprint);
+        _publicKey.Text = Server.PublicKey;
+        _shortId.Text = Server.ShortId;
+        _spiderX.Text = Server.SpiderX;
+        _mldsa65Verify.Text = Server.Mldsa65Verify;
+        SetComboValue(_alpn, Server.Alpn);
+        SetComboValue(_allowInsecure, Server.AllowInsecure?.ToString().ToLowerInvariant());
+        _echConfigList.Text = Server.EchConfigList;
+        SetComboValue(_echForceQuery, Server.EchForceQuery);
+        var cores = CoreCapabilities.AvailableCores(Server.ConfigType).ToList();
+        if (!cores.Contains(Server.Core) && Server.ConfigType != EConfigType.ShadowsocksR)
+            cores.Add(Server.Core);
+        _coreComboBox.Items.AddRange(cores.Cast<object>().ToArray());
+        _coreComboBox.SelectedItem = Server.Core;
+        if (Server.ConfigType == EConfigType.ShadowsocksR)
         {
-            null => 0,
-            true => 1,
-            false => 2
-        };
-        EchConfigListTextBox.Text = Server.EchConfigList;
-        EchForceQueryComboBox.SelectedIndex = Constants.EchForceQuerys.IndexOf(Server.EchForceQuery);
-
-        AddSaveButton();
+            _basicTab.Text = "SSR node";
+            if (_fields.GetControlFromPosition(0, _fields.GetRow(_port)) is Label portLabel)
+                portLabel.Text = "Port";
+            foreach (var control in new Control[] { _tls, _sni, _fingerprint, _publicKey, _shortId, _spiderX,
+                         _mldsa65Verify, _alpn, _allowInsecure, _echConfigList, _echForceQuery, _echNote })
+                HideField(control);
+        }
+        else
+        {
+            _xrayEditor = new CoreOptionsEditor(ECoreType.Xray, Server.XrayOptions ?? new CoreProfileOptions()) { Dock = DockStyle.Fill };
+            _singboxEditor = new CoreOptionsEditor(ECoreType.Singbox, Server.SingboxOptions ?? new CoreProfileOptions()) { Dock = DockStyle.Fill };
+            _xrayTab = new TabPage("Xray 高级") { Name = "XrayOptionsTabPage" };
+            _singboxTab = new TabPage("Singbox 高级") { Name = "SingboxOptionsTabPage" };
+            _xrayTab.Controls.Add(_xrayEditor);
+            _singboxTab.Controls.Add(_singboxEditor);
+            _tabs.TabPages.AddRange(new[] { _xrayTab, _singboxTab });
+        }
         i18N.TranslateForm(this);
-
-        ConfigurationGroupBox.Enabled = !Server.IsInGroup();
-
-        ConfigurationGroupBox.ResumeLayout(false);
-        ConfigurationGroupBox.PerformLayout();
-        ResumeLayout(false);
-        PerformLayout();
+        _fields.Enabled = !Server.IsInGroup();
+        if (Server.IsInGroup())
+        {
+            _coreComboBox.Enabled = false;
+            if (_xrayEditor != null) _xrayEditor.Enabled = false;
+            if (_singboxEditor != null) _singboxEditor.Enabled = false;
+            if (AcceptButton is Control saveButton)
+                saveButton.Enabled = false;
+        }
+        foreach (var control in _saveActions.Keys)
+            _initialValues[control] = GetValue(control);
+        UpdateCoreNotice();
     }
 
-    protected (Label, TextBox) CreateTextBox(string name,
-        string remark,
-        Func<string, bool> check,
-        Action<string> save,
-        string value,
-        int width = InputBoxWidth)
+    private void UpdateTransportChoices(ECoreType core)
     {
-        _controlLines++;
-
-        var textBox = new TextBox
+        if (_network == null)
+            return;
+        var current = _network.Text;
+        _updatingTransport = true;
+        _network.BeginUpdate();
+        try
         {
-            Location = new Point(120, ControlLineHeight * _controlLines),
-            Name = $"{name}TextBox",
-            Size = new Size(width, 23),
-            TextAlign = HorizontalAlignment.Center,
-            Text = value
-        };
-
-        _checkActions.Add(textBox, check);
-        _saveActions.Add(textBox, o => save.Invoke((string)o));
-        var label = new Label
+            _network.Items.Clear();
+            _network.Items.AddRange(CoreCapabilities.AvailableTransports(Server.ConfigType, core).Cast<object>().ToArray());
+            // Keep an imported or now-incompatible selection visible until the user explicitly corrects it.
+            SetComboValue(_network, current);
+        }
+        finally
         {
-            AutoSize = true,
-            Location = new Point(10, ControlLineHeight * _controlLines),
-            Name = $"{name}Label",
-            Size = new Size(56, 17),
-            Text = remark
-        };
+            _network.EndUpdate();
+            _updatingTransport = false;
+        }
+        if (!CoreCapabilities.AvailableTransports(Server.ConfigType, core).Contains(CoreCapabilities.NormalizeTransport(current, core)))
+            _coreNote.Text += "\r\n当前导入的传输不受此核心/协议支持；旧值仍显示，请选择兼容的传输后保存。";
+    }
 
-        ConfigurationGroupBox.Controls.AddRange(new Control[]
+    private void UpdateCoreNotice()
+    {
+        if (_server == null)
+            return;
+        if (_coreComboBox.SelectedItem is not ECoreType selected)
         {
-            label,
-            textBox
-        });
-        return (label, textBox);
+            _coreNote.Text = i18N.Translate("Select a supported core to save this node. The imported core selection is preserved until then.");
+            return;
+        }
+        try
+        {
+            var probe = CloneServer(Server);
+            probe.Core = selected;
+            var resolved = CoreCapabilities.Resolve(probe);
+            if (resolved == ECoreType.Mihomo)
+            {
+                _coreNote.Text = i18N.TranslateFormat("ShadowsocksR uses Mihomo {0}. TLS, REALITY and Xray/Singbox advanced options do not apply; stored values are preserved.", CoreCapabilities.MihomoVersion);
+                _echNote.Text = string.Empty;
+                return;
+            }
+            _coreNote.Text = selected == ECoreType.Auto
+                ? $"Auto 当前使用 {resolved}；可显式选择核心。两个核心的高级字段分别保存，切换核心不会丢失草稿。"
+                : $"当前使用 {resolved}；两个核心的高级字段分别保存。导入的未知选项保留，保存时会显示需要处理的字段。";
+            UpdateTransportChoices(resolved);
+            if (CoreCapabilities.IsEndpoint(probe, resolved))
+                _coreNote.Text += "\r\nEndpoint 的实际服务器地址在 Singbox 高级 → Endpoint 或协议 JSON 中配置；基础地址和端口可以留空。";
+            if (resolved == ECoreType.Singbox && Server.ConfigType == EConfigType.Hysteria2)
+                _coreNote.Text += "\r\n原生 Outbound.server/server_ports 或 realm 可替代基础地址/端口；realm 需 server_url、realm_id 和 stun_servers。请在 Singbox 高级 → 出站协议中配置。";
+            _echNote.Text = resolved == ECoreType.Xray
+                ? $"Xray {CoreCapabilities.XrayVersion} 已移除 echForceQuery 和 allowInsecure。旧值会显示并保留；请清空 ECH 强制查询，证书验证请使用 TLS 分类中的可信证书或证书固定值。"
+                : "ECH 强制查询是旧版 Xray 字段；导入值会保留。sing-box 的 ECH 请在 TLS 分类中配置 ech 对象。";
+        }
+        catch (MessageException)
+        {
+            _coreNote.Text = "导入的核心选择不支持当前协议。请选择支持的核心后保存；原始选择尚未修改。";
+        }
+    }
+
+    protected TextBox AddressTextBox;
+    protected TextBox RemarkTextBox;
+
+    protected (Label, TextBox) CreateTextBox(string name, string remark, Func<string, bool> check, Action<string> save,
+        string value, int width = InputBoxWidth)
+    {
+        var control = new TextBox { Name = name + "TextBox", Text = value ?? string.Empty, Width = width, Anchor = AnchorStyles.Left | AnchorStyles.Right };
+        if (width != InputBoxWidth)
+            control.Anchor = AnchorStyles.Left;
+        _checkActions.Add(control, check);
+        _saveActions.Add(control, raw => save((string)raw));
+        var label = new Label { Name = name + "Label", AutoSize = true, Text = remark, Anchor = AnchorStyles.Left };
+        AddRow(label, control);
+        return (label, control);
     }
 
     protected void CreateComboBox(string name, string remark, List<string> values, Action<string> save, string value, int width = InputBoxWidth)
     {
-        _controlLines++;
+        AddComboBox(name, remark, values, save, value, width);
+    }
 
-        var comboBox = new ComboBox
+    protected void CreateTransportComboBox(Action<string> save, string value)
+    {
+        _network = AddComboBox("Network", "Network", new List<string>(), save, value);
+        _network.SelectedIndexChanged += (_, _) => { if (!_updatingTransport) UpdateCoreNotice(); };
+    }
+
+    private ComboBox AddComboBox(string name, string remark, List<string> values, Action<string> save, string value,
+        int width = InputBoxWidth, bool editable = false)
+    {
+        var control = new ComboBox
         {
-            Location = new Point(120, ControlLineHeight * _controlLines),
-            Name = $"{name}ComboBox",
-            Size = new Size(width, 23),
-            DrawMode = DrawMode.OwnerDrawFixed,
-            DropDownStyle = ComboBoxStyle.DropDownList,
-            FormattingEnabled = true
+            Name = name + "ComboBox", Width = width, Anchor = AnchorStyles.Left | AnchorStyles.Right,
+            DropDownStyle = editable ? ComboBoxStyle.DropDown : ComboBoxStyle.DropDownList
         };
+        control.Items.AddRange(values.ToArray());
+        SetComboValue(control, value);
+        _saveActions.Add(control, raw => save((string)raw));
+        AddRow(new Label { Name = name + "Label", AutoSize = true, Text = remark, Anchor = AnchorStyles.Left }, control);
+        return control;
+    }
 
-        comboBox.Items.AddRange(values.ToArray());
-        comboBox.SelectedIndex = values.IndexOf(value);
-        comboBox.DrawItem += Utils.Utils.DrawCenterComboBox;
-        _saveActions.Add(comboBox, o => save.Invoke((string)o));
-        ConfigurationGroupBox.Controls.AddRange(new Control[]
-        {
-            comboBox,
-            new Label
-            {
-                AutoSize = true,
-                Location = new Point(10, ControlLineHeight * _controlLines),
-                Name = $"{name}Label",
-                Size = new Size(56, 17),
-                Text = remark
-            }
-        });
+    private static void SetComboValue(ComboBox control, string? value)
+    {
+        value ??= string.Empty;
+        if (!control.Items.Contains(value))
+            control.Items.Add(value);
+        control.SelectedItem = value;
     }
 
     protected void CreateCheckBox(string name, string remark, Action<bool> save, bool value)
     {
-        _controlLines++;
-
-        var checkBox = new CheckBox
-        {
-            AutoSize = true,
-            Location = new Point(120, ControlLineHeight * _controlLines),
-            Name = $"{name}CheckBox",
-            Checked = value,
-            Text = remark
-        };
-
-        _saveActions.Add(checkBox, o => save.Invoke((bool)o));
-        ConfigurationGroupBox.Controls.AddRange(new Control[]
-        {
-            checkBox
-        });
+        var control = new CheckBox { Name = name + "CheckBox", AutoSize = true, Checked = value, Text = remark };
+        _saveActions.Add(control, raw => save((bool)raw));
+        AddRow(new Label(), control);
     }
 
-    private void AddSaveButton()
+    private void AddRow(Label label, Control control)
     {
-        _controlLines++;
-        var control = new Button
-        {
-            Location = new Point(340, _controlLines * ControlLineHeight + 10),
-            Name = "ControlButton",
-            Size = new Size(75, 23),
-            Text = "Save",
-            UseVisualStyleBackColor = true
-        };
-
-        control.Click += ControlButton_Click;
-        ConfigurationGroupBox.Controls.Add(control);
+        var row = _fields.RowCount++;
+        _fields.RowStyles.Add(new RowStyle(SizeType.AutoSize));
+        control.Margin = new Padding(3, 3, 3, 5);
+        _fields.Controls.Add(label, 0, row);
+        _fields.Controls.Add(control, 1, row);
     }
+
+    private void HideField(Control control)
+    {
+        _inactiveFields.Add(control);
+        var row = _fields.GetRow(control);
+        for (var column = 0; column < _fields.ColumnCount; column++)
+            if (_fields.GetControlFromPosition(column, row) is { } field)
+                field.Visible = false;
+        _fields.RowStyles[row].SizeType = SizeType.Absolute;
+        _fields.RowStyles[row].Height = 0;
+    }
+
+    private static object GetValue(Control control) => control is CheckBox checkBox ? checkBox.Checked : control.Text;
 
     private void ControlButton_Click(object sender, EventArgs e)
     {
-        Utils.Utils.ComponentIterator(this, component => Utils.Utils.ChangeControlForeColor(component, Color.Black));
-
-        var flag = true;
-        foreach (var pair in _checkActions.Where(pair => !pair.Value.Invoke(pair.Key.Text)))
+        if (_saved)
+            return;
+        InitializeValues();
+        _error.Text = string.Empty;
+        foreach (var control in _checkActions.Keys)
+            control.ForeColor = SystemColors.WindowText;
+        var invalid = _checkActions.Where(pair => !_inactiveFields.Contains(pair.Key) && !pair.Value(pair.Key.Text)).Select(pair => pair.Key).ToArray();
+        if (invalid.Length > 0)
         {
-            Utils.Utils.ChangeControlForeColor(pair.Key, Color.Red);
-            flag = false;
+            foreach (var control in invalid)
+                control.ForeColor = Color.Firebrick;
+            _tabs.SelectedTab = _basicTab;
+            invalid[0].Focus();
+            _error.Text = "请修正标红的节点字段；地址不能为空，端口应为 1–65535，数字字段应使用有效数字。";
+            return;
         }
 
-        if (!flag)
-            return;
-
-        foreach (var pair in _saveActions)
-            switch (pair.Key)
+        var draftBeforeSave = CloneServer(Server);
+        try
+        {
+            var xray = Server.XrayOptions?.Clone() ?? new CoreProfileOptions();
+            var singbox = Server.SingboxOptions?.Clone() ?? new CoreProfileOptions();
+            if (_xrayEditor != null)
             {
-                case CheckBox c:
-                    pair.Value.Invoke(c.Checked);
-                    break;
-                default:
-                    pair.Value.Invoke(pair.Key.Text);
-                    break;
+                try { xray = _xrayEditor.ReadOptions(); }
+                catch (CoreOptionsValidationException) { _tabs.SelectedTab = _xrayTab; throw; }
+            }
+            if (_singboxEditor != null)
+            {
+                try { singbox = _singboxEditor.ReadOptions(); }
+                catch (CoreOptionsValidationException) { _tabs.SelectedTab = _singboxTab; throw; }
             }
 
-        if (Global.Settings.Server.IndexOf(Server) == -1)
-            Global.Settings.Server.Add(Server);
+            if (_coreComboBox.SelectedItem is not ECoreType selectedCore)
+                throw new MessageException("Core：请选择有效的运行核心。");
+            var probe = CloneServer(Server);
+            probe.Core = selectedCore;
+            probe.Address = AddressTextBox.Text;
+            probe.Port = ushort.TryParse(_port.Text, out var currentPort) ? currentPort : 0;
+            probe.XrayOptions = xray;
+            probe.SingboxOptions = singbox;
+            var core = CoreCapabilities.Resolve(probe);
+            var optionalEndpoint = CoreCapabilities.AllowsEmptyEndpoint(probe, core);
+            var addressValid = optionalEndpoint || !string.IsNullOrWhiteSpace(AddressTextBox.Text);
+            var portValid = ushort.TryParse(_port.Text, out var parsedPort) && (parsedPort > 0 || optionalEndpoint) ||
+                optionalEndpoint && string.IsNullOrWhiteSpace(_port.Text);
+            if (!addressValid || !portValid)
+            {
+                if (!addressValid) AddressTextBox.ForeColor = Color.Firebrick;
+                if (!portValid) _port.ForeColor = Color.Firebrick;
+                _tabs.SelectedTab = _basicTab;
+                (!addressValid ? AddressTextBox : _port).Focus();
+                throw new MessageException("Server：地址不能为空，端口应为 1–65535；原生端点或 realm 可省略基础地址和端口。");
+            }
 
-        MessageBoxX.Show(i18N.Translate("Saved"));
-
-        Close();
-    }
-
-    protected override void Dispose(bool disposing)
-    {
-        if (disposing)
-            components?.Dispose();
-
-        base.Dispose(disposing);
-    }
-
-    private void InitializeComponent()
-    {
-        ConfigurationGroupBox = new GroupBox();
-        AddressLabel = new Label();
-        PortTextBox = new TextBox();
-        AddressTextBox = new TextBox();
-        RemarkTextBox = new TextBox();
-        RemarkLabel = new Label();
-        PortLabel = new Label();
-        ConfigurationGroupBox.SuspendLayout();
-        SuspendLayout();
-
-
-        TLSSecureLable = new Label();
-        SniLable = new Label();
-        FingerprintLable = new Label();
-        PublicKeyLable = new Label();
-        ShortIdLable = new Label();
-        SpiderXLable = new Label();
-        Mldsa65VerifyLable = new Label();
-        AlpnLable = new Label();
-        allowInsecureLable = new Label();
-        EchConfigListLable = new Label();
-        EchForceQueryLable = new Label();
-
-        TLSSecureComboBox = new ComboBox();
-        FingerprintComboBox = new ComboBox();
-        AlpnComboBox = new ComboBox();
-        allowInsecureComboBox = new ComboBox();
-        EchForceQueryComboBox = new ComboBox();
-
-        SniTextBox = new TextBox();
-        PublicKeyTextBox = new TextBox();
-        ShortIdTextBox = new TextBox();
-        SpiderXTextBox = new TextBox();
-        Mldsa65VerifyTextBox = new TextBox();
-        EchConfigListTextBox = new TextBox();
-
-        // 
-        // ConfigurationGroupBox
-        // 
-        ConfigurationGroupBox.AutoSize = true;
-        ConfigurationGroupBox.AutoSizeMode = AutoSizeMode.GrowAndShrink;
-        ConfigurationGroupBox.Controls.Add(AddressLabel);
-        ConfigurationGroupBox.Controls.Add(PortTextBox);
-        ConfigurationGroupBox.Controls.Add(AddressTextBox);
-        ConfigurationGroupBox.Controls.Add(RemarkTextBox);
-        ConfigurationGroupBox.Controls.Add(RemarkLabel);
-        ConfigurationGroupBox.Controls.Add(PortLabel);
-        ConfigurationGroupBox.Controls.Add(TLSSecureLable);
-        ConfigurationGroupBox.Controls.Add(SniLable);
-        ConfigurationGroupBox.Controls.Add(FingerprintLable);
-        ConfigurationGroupBox.Controls.Add(PublicKeyLable);
-        ConfigurationGroupBox.Controls.Add(ShortIdLable);
-        ConfigurationGroupBox.Controls.Add(SpiderXLable);
-        ConfigurationGroupBox.Controls.Add(Mldsa65VerifyLable);
-        ConfigurationGroupBox.Controls.Add(AlpnLable);
-        ConfigurationGroupBox.Controls.Add(allowInsecureLable);
-        ConfigurationGroupBox.Controls.Add(EchConfigListLable);
-        ConfigurationGroupBox.Controls.Add(EchForceQueryLable);
-        ConfigurationGroupBox.Controls.Add(TLSSecureComboBox);
-        ConfigurationGroupBox.Controls.Add(FingerprintComboBox);
-        ConfigurationGroupBox.Controls.Add(AlpnComboBox);
-        ConfigurationGroupBox.Controls.Add(allowInsecureComboBox);
-        ConfigurationGroupBox.Controls.Add(EchForceQueryComboBox);
-        ConfigurationGroupBox.Controls.Add(SniTextBox);
-        ConfigurationGroupBox.Controls.Add(PublicKeyTextBox);
-        ConfigurationGroupBox.Controls.Add(ShortIdTextBox);
-        ConfigurationGroupBox.Controls.Add(SpiderXTextBox);
-        ConfigurationGroupBox.Controls.Add(Mldsa65VerifyTextBox);
-        ConfigurationGroupBox.Controls.Add(EchConfigListTextBox);
-        ConfigurationGroupBox.Dock = DockStyle.Fill;
-        ConfigurationGroupBox.Location = new Point(5, 5);
-        ConfigurationGroupBox.Name = "ConfigurationGroupBox";
-        ConfigurationGroupBox.Size = new Size(434, 127);
-        ConfigurationGroupBox.TabIndex = 0;
-        ConfigurationGroupBox.TabStop = false;
-        ConfigurationGroupBox.Text = "Configuration";
-        // 
-        // AddressLabel
-        // 
-        AddressLabel.AutoSize = true;
-        AddressLabel.Location = new Point(10, ControlLineHeight * 2);
-        AddressLabel.Name = "AddressLabel";
-        AddressLabel.Size = new Size(56, 17);
-        AddressLabel.TabIndex = 2;
-        AddressLabel.Text = "Address";
-        // 
-        // PortTextBox
-        // 
-        PortTextBox.Location = new Point(358, ControlLineHeight * 2);
-        PortTextBox.Name = "PortTextBox";
-        PortTextBox.Size = new Size(56, 23);
-        PortTextBox.TabIndex = 5;
-        PortTextBox.TextAlign = HorizontalAlignment.Center;
-        // 
-        // AddressTextBox
-        // 
-        AddressTextBox.Location = new Point(120, ControlLineHeight * 2);
-        AddressTextBox.Name = "AddressTextBox";
-        AddressTextBox.Size = new Size(232, 23);
-        AddressTextBox.TabIndex = 3;
-        AddressTextBox.TextAlign = HorizontalAlignment.Center;
-        // 
-        // RemarkTextBox
-        // 
-        RemarkTextBox.Location = new Point(120, ControlLineHeight);
-        RemarkTextBox.Name = "RemarkTextBox";
-        RemarkTextBox.Size = new Size(294, 23);
-        RemarkTextBox.TabIndex = 1;
-        RemarkTextBox.TextAlign = HorizontalAlignment.Center;
-        // 
-        // RemarkLabel
-        // 
-        RemarkLabel.AutoSize = true;
-        RemarkLabel.Location = new Point(10, ControlLineHeight);
-        RemarkLabel.Name = "RemarkLabel";
-        RemarkLabel.Size = new Size(53, 17);
-        RemarkLabel.TabIndex = 0;
-        RemarkLabel.Text = "Remark";
-        // 
-        // PortLabel
-        // 
-        PortLabel.AutoSize = true;
-        PortLabel.Location = new Point(351, ControlLineHeight * 2);
-        PortLabel.Name = "PortLabel";
-        PortLabel.Size = new Size(11, 17);
-        PortLabel.TabIndex = 4;
-        PortLabel.Text = ":";
-        // 
-        // ServerForm
-        // 
-        AutoScaleDimensions = new SizeF(96F, 96F);
-        AutoScaleMode = AutoScaleMode.Dpi;
-        AutoSize = true;
-        AutoSizeMode = AutoSizeMode.GrowAndShrink;
-        ClientSize = new Size(444, 137);
-        Controls.Add(ConfigurationGroupBox);
-        Font = new Font("微软雅黑", 9F, FontStyle.Regular, GraphicsUnit.Point, 134);
-        FormBorderStyle = FormBorderStyle.FixedSingle;
-        Icon = Icon.FromHandle(Resources.Netch.GetHicon());
-        Margin = new Padding(3, 4, 3, 4);
-        MaximizeBox = false;
-        Name = "ServerForm";
-        Padding = new Padding(11, 5, 11, 4);
-        StartPosition = FormStartPosition.CenterScreen;
-        //
-        //TLSSecureLable
-        //
-        TLSSecureLable.AutoSize = true;
-        TLSSecureLable.Location = new Point(10, ControlLineHeight * 3);
-        TLSSecureLable.Name = "TLSSecureLable";
-        TLSSecureLable.Size = new Size(56, 17);
-        TLSSecureLable.Text = "TLSSecure";
-        //
-        //TLSSecureComboBox
-        //
-        TLSSecureComboBox.Location = new Point(120, ControlLineHeight * 3);
-        TLSSecureComboBox.Name = "TLSSecureComboBox";
-        TLSSecureComboBox.Size = new Size(InputBoxWidth, 23);
-        TLSSecureComboBox.DrawMode = DrawMode.OwnerDrawFixed;
-        TLSSecureComboBox.DropDownStyle = ComboBoxStyle.DropDownList;
-        TLSSecureComboBox.FormattingEnabled = true;
-        TLSSecureComboBox.Items.AddRange(Constants.TLSSecure.ToArray());
-        TLSSecureComboBox.DrawItem += Utils.Utils.DrawCenterComboBox;
-        //
-        //SniLable
-        //
-        SniLable.AutoSize = true;
-        SniLable.Location = new Point(10, ControlLineHeight * 4);
-        SniLable.Name = "SniLable";
-        SniLable.Size = new Size(56, 17);
-        SniLable.Text = "Server Name(Sni)";
-        //
-        //SniTextBox
-        //
-        SniTextBox.Location = new Point(120, ControlLineHeight * 4);
-        SniTextBox.Name = "SniTextBox";
-        SniTextBox.Size = new Size(InputBoxWidth, 23);
-        SniTextBox.TextAlign = HorizontalAlignment.Center;
-        //
-        //FingerprintLable
-        //
-        FingerprintLable.AutoSize = true;
-        FingerprintLable.Location = new Point(10, ControlLineHeight * 5);
-        FingerprintLable.Name = "FingerprintLable";
-        FingerprintLable.Size = new Size(56, 17);
-        FingerprintLable.Text = "Fingerprint";
-        //
-        //FingerprintComboBox
-        //
-        FingerprintComboBox.Location = new Point(120, ControlLineHeight * 5);
-        FingerprintComboBox.Name = "FingerprintComboBox";
-        FingerprintComboBox.Size = new Size(InputBoxWidth, 23);
-        FingerprintComboBox.DrawMode = DrawMode.OwnerDrawFixed;
-        FingerprintComboBox.DropDownStyle = ComboBoxStyle.DropDown;
-        FingerprintComboBox.FormattingEnabled = true;
-        FingerprintComboBox.Items.AddRange(Constants.Fingerprints.ToArray());
-        FingerprintComboBox.DrawItem += Utils.Utils.DrawCenterComboBox;
-        //
-        //PublicKeyLable
-        //
-        PublicKeyLable.AutoSize = true;
-        PublicKeyLable.Location = new Point(10, ControlLineHeight * 6);
-        PublicKeyLable.Name = "PublicKeyLable";
-        PublicKeyLable.Size = new Size(56, 17);
-        PublicKeyLable.Text = "PublicKey";
-        //
-        //PublicKeyTextBox
-        //
-        PublicKeyTextBox.Location = new Point(120, ControlLineHeight * 6);
-        PublicKeyTextBox.Name = "PublicKeyTextBox";
-        PublicKeyTextBox.Size = new Size(InputBoxWidth, 23);
-        PublicKeyTextBox.TextAlign = HorizontalAlignment.Center;
-        //
-        //ShortIdLable
-        //
-        ShortIdLable.AutoSize = true;
-        ShortIdLable.Location = new Point(10, ControlLineHeight * 7);
-        ShortIdLable.Name = "ShortIdLable";
-        ShortIdLable.Size = new Size(56, 17);
-        ShortIdLable.Text = "ShortId";
-        //
-        //ShortIdTextBox
-        //
-        ShortIdTextBox.Location = new Point(120, ControlLineHeight * 7);
-        ShortIdTextBox.Name = "ShortIdTextBox";
-        ShortIdTextBox.Size = new Size(InputBoxWidth, 23);
-        ShortIdTextBox.TextAlign = HorizontalAlignment.Center;
-        //
-        //SpiderXLable
-        //
-        SpiderXLable.AutoSize = true;
-        SpiderXLable.Location = new Point(10, ControlLineHeight * 8);
-        SpiderXLable.Name = "SpiderXLable";
-        SpiderXLable.Size = new Size(56, 17);
-        SpiderXLable.Text = "SpiderX";
-        //
-        //SpiderXTextBox
-        //
-        SpiderXTextBox.Location = new Point(120, ControlLineHeight * 8);
-        SpiderXTextBox.Name = "SpiderXTextBox";
-        SpiderXTextBox.Size = new Size(InputBoxWidth, 23);
-        SpiderXTextBox.TextAlign = HorizontalAlignment.Center;
-        //
-        //Mldsa64VerifyLable
-        //
-        Mldsa65VerifyLable.AutoSize = true;
-        Mldsa65VerifyLable.Location = new Point(10, ControlLineHeight * 9);
-        Mldsa65VerifyLable.Name = "Mldsa64VerifyLable";
-        Mldsa65VerifyLable.Size = new Size(56, 17);
-        Mldsa65VerifyLable.Text = "Mldsa64Verify";
-        //
-        //Mldsa64VerifyTextBox
-        //
-        Mldsa65VerifyTextBox.Location = new Point(120, ControlLineHeight * 9);
-        Mldsa65VerifyTextBox.Name = "Mldsa64VerifyTextBox";
-        Mldsa65VerifyTextBox.Size = new Size(InputBoxWidth, 23);
-        Mldsa65VerifyTextBox.TextAlign = HorizontalAlignment.Center;
-        //
-        //AlpnLable
-        //
-        AlpnLable.AutoSize = true;
-        AlpnLable.Location = new Point(10, ControlLineHeight * 10);
-        AlpnLable.Name = "AlpnLable";
-        AlpnLable.Size = new Size(56, 17);
-        AlpnLable.Text = "Alpn";
-        //
-        //AlpnComboBox
-        //
-        AlpnComboBox.Location = new Point(120, ControlLineHeight * 10);
-        AlpnComboBox.Name = "AlpnComboBox";
-        AlpnComboBox.Size = new Size(InputBoxWidth, 23);
-        AlpnComboBox.DrawMode = DrawMode.OwnerDrawFixed;
-        AlpnComboBox.DropDownStyle = ComboBoxStyle.DropDownList;
-        AlpnComboBox.FormattingEnabled = true;
-        AlpnComboBox.Items.AddRange(Constants.Alpn.ToArray());
-        AlpnComboBox.DrawItem += Utils.Utils.DrawCenterComboBox;
-        //
-        //allowInsecureLable
-        //
-        allowInsecureLable.AutoSize = true;
-        allowInsecureLable.Location = new Point(10, ControlLineHeight * 11);
-        allowInsecureLable.Name = "allowInsecureLable";
-        allowInsecureLable.Size = new Size(56, 17);
-        allowInsecureLable.Text = "allowInsecure";
-        //
-        //allowInsecureComboBox
-        //
-        allowInsecureComboBox.Location = new Point(120, ControlLineHeight * 11);
-        allowInsecureComboBox.Name = "allowInsecureComboBox";
-        allowInsecureComboBox.Size = new Size(InputBoxWidth, 23);
-        allowInsecureComboBox.DrawMode = DrawMode.OwnerDrawFixed;
-        allowInsecureComboBox.DropDownStyle = ComboBoxStyle.DropDownList;
-        allowInsecureComboBox.FormattingEnabled = true;
-        allowInsecureComboBox.Items.AddRange(Constants.AllowInsecure.ToArray());
-        allowInsecureComboBox.DrawItem += Utils.Utils.DrawCenterComboBox;
-        //
-        //EchConfigListLable
-        //
-        EchConfigListLable.AutoSize = true;
-        EchConfigListLable.Location = new Point(10, ControlLineHeight * 12);
-        EchConfigListLable.Name = "EchConfigListLable";
-        EchConfigListLable.Size = new Size(56, 17);
-        EchConfigListLable.Text = "EchConfigList";
-        //
-        //EchConfigListTextBox
-        //
-        EchConfigListTextBox.Location = new Point(120, ControlLineHeight * 12);
-        EchConfigListTextBox.Name = "EchConfigListTextBox";
-        EchConfigListTextBox.Size = new Size(InputBoxWidth, 23);
-        EchConfigListTextBox.TextAlign = HorizontalAlignment.Center;
-        //
-        //EchForceQueryLable
-        //
-        EchForceQueryLable.AutoSize = true;
-        EchForceQueryLable.Location = new Point(10, ControlLineHeight * 13);
-        EchForceQueryLable.Name = "EchForceQueryLable";
-        EchForceQueryLable.Size = new Size(56, 17);
-        EchForceQueryLable.Text = "EchForceQuery";
-        //
-        //EchForceQueryComboBox
-        //
-        EchForceQueryComboBox.Location = new Point(120, ControlLineHeight * 13);
-        EchForceQueryComboBox.Name = "EchForceQueryComboBox";
-        EchForceQueryComboBox.Size = new Size(InputBoxWidth, 23);
-        EchForceQueryComboBox.DrawMode = DrawMode.OwnerDrawFixed;
-        EchForceQueryComboBox.DropDownStyle = ComboBoxStyle.DropDownList;
-        EchForceQueryComboBox.FormattingEnabled = true;
-        EchForceQueryComboBox.Items.AddRange(Constants.EchForceQuerys.ToArray());
-        EchForceQueryComboBox.DrawItem += Utils.Utils.DrawCenterComboBox;
+            // Every callback targets the private draft. Only publish a fresh clone after all checks succeed.
+            foreach (var pair in _saveActions)
+            {
+                if (_inactiveFields.Contains(pair.Key))
+                    continue;
+                var value = GetValue(pair.Key);
+                if (!_initialValues.TryGetValue(pair.Key, out var initial) || !Equals(value, initial))
+                    pair.Value(value);
+            }
+            Server.Core = selectedCore;
+            Server.XrayOptions = xray;
+            Server.SingboxOptions = singbox;
+            if (core == ECoreType.Xray && !string.IsNullOrWhiteSpace(Server.EchForceQuery))
+            {
+                _tabs.SelectedTab = _basicTab;
+                _echForceQuery.Focus();
+                throw new MessageException("EchForceQuery：当前 Xray 已移除 echForceQuery，请清空旧值，改用 EchConfigList 或 TLS.echSockopt。");
+            }
+            CoreCapabilities.Validate(Server, core);
+            var accepted = CloneServer(Server);
+            var index = Global.Settings.Server.IndexOf(_source);
+            if (index >= 0)
+                Global.Settings.Server[index] = accepted;
+            else
+                Global.Settings.Server.Add(accepted);
+            _server = accepted;
+            _saved = true;
+            DialogResult = DialogResult.OK;
+            Close();
+        }
+        catch (MessageException ex)
+        {
+            _error.Text = "未保存：" + ex.Message;
+        }
+        catch (Exception ex) when (ex is FormatException or OverflowException or InvalidOperationException or ArgumentException)
+        {
+            _error.Text = "未保存：字段类型或数值无效，请检查节点及高级设置。原节点未修改。";
+        }
+        finally
+        {
+            if (!_saved)
+            {
+                // Keep callback closures on the same draft instance, but roll back any failed save attempt.
+                foreach (var property in Server.GetType().GetProperties().Where(property => property.SetMethod?.IsPublic == true))
+                    property.SetValue(Server, property.GetValue(draftBeforeSave));
+            }
+        }
     }
 }

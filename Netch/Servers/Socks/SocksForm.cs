@@ -10,7 +10,7 @@ public class SocksForm : ServerForm
     public SocksForm(SocksServer? server = default)
     {
         server ??= new SocksServer();
-        Server = server;
+        server = EditServer(server);
         CreateTextBox("Username", "Username", s => true, s => server.Username = s, server.Username.ValueOrDefault());
         CreateTextBox("Password", "Password", s => true, s => server.Password = s, server.Password.ValueOrDefault());
 

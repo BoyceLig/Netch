@@ -121,6 +121,10 @@ public class Outbounds4Ray
 
 public class Outboundsettings4Ray
 {
+    public string? id { get; set; }
+    public string? encryption { get; set; }
+    public string? flow { get; set; }
+
     public List<VnextItem4Ray>? vnext { get; set; }
 
     public List<ServersItem4Ray>? servers { get; set; }
@@ -156,6 +160,9 @@ public class WireguardPeer4Ray
 {
     public string endpoint { get; set; }
     public string publicKey { get; set; }
+    public string? preSharedKey { get; set; }
+    public uint? keepAlive { get; set; }
+    public List<string>? allowedIPs { get; set; }
 }
 
 public class VnextItem4Ray
@@ -337,10 +344,6 @@ public class StreamSettings4Ray
 
     public XhttpSettings4Ray? xhttpSettings { get; set; }
 
-    public HttpSettings4Ray? httpSettings { get; set; }
-
-    public QuicSettings4Ray? quicSettings { get; set; }
-
     public TlsSettings4Ray? realitySettings { get; set; }
 
     public GrpcSettings4Ray? grpcSettings { get; set; }
@@ -373,7 +376,6 @@ public class TlsSettings4Ray
     public string? pinnedPeerCertSha256 { get; set; }
     public bool? disableSystemRoot { get; set; }
     public string? echConfigList { get; set; }
-    public string? echForceQuery { get; set; }
 }
 
 public class CertificateSettings4Ray
@@ -406,11 +408,6 @@ public class KcpSettings4Ray
 
     public int downlinkCapacity { get; set; }
 
-    public bool congestion { get; set; }
-
-    public int readBufferSize { get; set; }
-
-    public int writeBufferSize { get; set; }
 }
 
 public class WsSettings4Ray
@@ -473,9 +470,6 @@ public class HysteriaSettings4Ray
 {
     public int version { get; set; }
     public string? auth { get; set; }
-    public string? up { get; set; }
-    public string? down { get; set; }
-    public HysteriaUdpHop4Ray? udphop { get; set; }
 }
 
 public class MasqueSettings4Ray
@@ -484,16 +478,17 @@ public class MasqueSettings4Ray
     public Dictionary<string, string>? headers { get; set; }
 }
 
-public class HysteriaUdpHop4Ray
-{
-    public string? ports { get; set; }
-    public string? interval { get; set; }
-}
-
 public class FinalMask4Ray
 {
     public List<Mask4Ray>? tcp { get; set; }
     public List<Mask4Ray>? udp { get; set; }
+    public QuicParams4Ray? quicParams { get; set; }
+}
+
+public class QuicParams4Ray
+{
+    public string? brutalUp { get; set; }
+    public string? brutalDown { get; set; }
 }
 
 public class Mask4Ray
@@ -506,6 +501,13 @@ public class MaskSettings4Ray
 {
     public string? password { get; set; }
     public string? domain { get; set; }
+    public string? header { get; set; }
+    public string? value { get; set; }
+    public string? packetSize { get; set; }
+    public string? url { get; set; }
+    public string? mode { get; set; }
+    public string? remotePorts { get; set; }
+    public string? interval { get; set; }
 }
 
 public class AccountsItem4Ray

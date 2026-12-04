@@ -22,7 +22,8 @@ public sealed class MASQUEUtil : SingboxUtilBase, IServerUtil
         var query = TlsQuery(s);
         if (s.ProtoExtra.MasquePath.IsNotEmpty()) query["path"] = Utils.Utils.UrlEncode(s.ProtoExtra.MasquePath);
         if (s.ProtoExtra.MasqueHeaders.IsNotEmpty()) query["headers"] = Utils.Utils.UrlEncode(s.ProtoExtra.MasqueHeaders);
-        return ToShareUri(EConfigType.MASQUE, s, $"{Utils.Utils.UrlEncode(s.Username)}:{Utils.Utils.UrlEncode(s.Password)}", query);
+        var remark = s.Remarks.IsNullOrEmpty() ? string.Empty : $"#{Utils.Utils.UrlEncode(s.Remarks)}";
+        return ToUri(Constants.ProtocolShares[EConfigType.MASQUE], s.Address, s.Port, EncodeUserInfo(s.Username, s.Password), query, remark);
     }
 
     public IServerController GetController() => new V2rayController();
@@ -39,9 +40,7 @@ public sealed class MASQUEUtil : SingboxUtilBase, IServerUtil
             StreamSecurity = Constants.StreamSecurity,
             Password = string.Empty
         };
-        var userInfo = Utils.Utils.UrlDecode(url.UserInfo).Split(':', 2);
-        if (userInfo.Length > 0) server.Username = userInfo[0];
-        if (userInfo.Length > 1) server.Password = userInfo[1];
+        (server.Username, server.Password) = DecodeUserInfo(url.UserInfo);
         var query = Utils.Utils.ParseQueryString(url.Query);
         ResolveTlsQuery(query, server);
         server.ProtoExtra.MasquePath = GetQueryDecoded(query, "path", "/");

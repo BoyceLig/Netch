@@ -6,6 +6,7 @@ public class V2rayConfig
     public KcpItem KcpItem { get; set; } = new();
     public Mux4RayItem Mux4RayItem { get; set; } = new();
     public GrpcItem GrpcItem { get; set; } = new();
+    public CoreProfileOptions Advanced { get; set; } = new();
 }
 
 [Serializable]

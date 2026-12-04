@@ -45,9 +45,14 @@ public class WireGuardUtil : ServerUtilBase, IServerUtil
         }
 
         var dicQuery = new Dictionary<string, string>();
-        if (!item.ProtoExtra.WgPublicKey.IsNullOrEmpty())
+        var publicKey = item.ProtoExtra.WgPublicKey.IsNullOrEmpty() ? item.PublicKey : item.ProtoExtra.WgPublicKey;
+        if (!publicKey.IsNullOrEmpty())
         {
-            dicQuery.Add("publickey", Utils.Utils.UrlEncode(item.ProtoExtra.WgPublicKey));
+            dicQuery.Add("publickey", Utils.Utils.UrlEncode(publicKey));
+        }
+        if (!item.ProtoExtra.WgPresharedKey.IsNullOrEmpty())
+        {
+            dicQuery.Add("presharedkey", Utils.Utils.UrlEncode(item.ProtoExtra.WgPresharedKey));
         }
         if (!item.ProtoExtra.WgReserved.IsNullOrEmpty())
         {
@@ -83,11 +88,18 @@ public class WireGuardUtil : ServerUtilBase, IServerUtil
 
         var query = Utils.Utils.ParseQueryString(url.Query);
 
-        item.ProtoExtra.WgPublicKey = GetQueryDecoded(query, "publickey");
+        item.ProtoExtra.WgPublicKey = GetQueryDecoded(query, "publickey", GetQueryDecoded(query, "public_key", GetQueryDecoded(query, "pbk")));
+        item.ProtoExtra.WgPresharedKey = GetQueryDecoded(query, "presharedkey", GetQueryDecoded(query, "pre_shared_key", GetQueryDecoded(query, "psk")));
         item.ProtoExtra.WgReserved = GetQueryDecoded(query, "reserved");
         item.ProtoExtra.WgInterfaceAddress = GetQueryDecoded(query, "address");
         item.ProtoExtra.WgMtu = int.TryParse(GetQueryDecoded(query, "mtu"), out var mtuVal) ? mtuVal : 1280;
         return [item];
+    }
+
+    internal static void MigrateLegacyPublicKey(Server server)
+    {
+        if (server.ProtoExtra.WgPublicKey.IsNullOrEmpty() && !server.PublicKey.IsNullOrEmpty())
+            server.ProtoExtra.WgPublicKey = server.PublicKey;
     }
 
     public bool CheckServer(Server s)

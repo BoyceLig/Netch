@@ -173,9 +173,33 @@ public class Setting
 
     #endregion
 
+    public Setting DeepCopy()
+    {
+        var options = Global.NewCustomJsonSerializerOptions();
+        options.Converters.Add(new Netch.JsonConverter.ServerConverterWithTypeDiscriminator());
+        options.Converters.Add(new System.Text.Json.Serialization.JsonStringEnumConverter());
+        return JsonSerializer.Deserialize<Setting>(JsonSerializer.Serialize(this, options), options)
+            ?? throw new MessageException("无法创建设置编辑副本。");
+    }
+
     public Setting ShallowCopy()
     {
         return (Setting)MemberwiseClone();
+    }
+
+    public Setting WithPreferencesFrom(Setting preferences)
+    {
+        var result = ShallowCopy();
+        // Lists and selection indices can change while the settings dialog is open.
+        // Keep the live objects instead of publishing the dialog's old snapshot.
+        foreach (var property in typeof(Setting).GetProperties())
+        {
+            if (!property.CanRead || !property.CanWrite || property.Name is nameof(Server) or nameof(Subscription)
+                or nameof(Profiles) or nameof(ServerComboBoxSelectedIndex) or nameof(ModeComboBoxSelectedIndex))
+                continue;
+            property.SetValue(result, property.GetValue(preferences));
+        }
+        return result;
     }
 
     public void Set(Setting value)

@@ -26,13 +26,12 @@ public sealed class NaiveUtil : SingboxUtilBase, IServerUtil
             query["congestion_control"] = Utils.Utils.UrlEncode(s.ProtoExtra.CongestionControl);
         if (s.ProtoExtra.Uot == true)
             query["uot"] = "1";
-        var userInfo = s.Username.IsNotEmpty()
-            ? $"{Utils.Utils.UrlEncode(s.Username)}:{Utils.Utils.UrlEncode(s.Password)}"
-            : Utils.Utils.UrlEncode(s.Password);
+        var userInfo = !string.IsNullOrEmpty(s.Username)
+            ? EncodeUserInfo(s.Username, s.Password)
+            : Utils.Utils.UrlEncode(s.Password ?? string.Empty);
         var scheme = s.ProtoExtra.NaiveQuic == true ? "naive+quic://" : "naive+https://";
-        var queryText = query.Count == 0 ? string.Empty : $"?{string.Join("&", query.Select(p => $"{p.Key}={p.Value}"))}";
         var remark = s.Remarks.IsNullOrEmpty() ? string.Empty : $"#{Utils.Utils.UrlEncode(s.Remarks)}";
-        return $"{scheme}{userInfo}@{GetIpv6(s.Address)}:{s.Port}{queryText}{remark}";
+        return ToUri(scheme, s.Address, s.Port, userInfo, query, remark);
     }
 
     public IServerController GetController() => new SingboxController();
@@ -41,7 +40,6 @@ public sealed class NaiveUtil : SingboxUtilBase, IServerUtil
     {
         var url = Utils.Utils.TryUri(text);
         if (url == null) return [];
-        var userInfo = Utils.Utils.UrlDecode(url.UserInfo);
         var server = new NaiveServer()
         {
             Address = url.IdnHost,
@@ -50,16 +48,7 @@ public sealed class NaiveUtil : SingboxUtilBase, IServerUtil
             StreamSecurity = Constants.StreamSecurity
         };
         if (url.Scheme.Contains("quic", StringComparison.OrdinalIgnoreCase)) server.ProtoExtra.NaiveQuic = true;
-        if (userInfo.Contains(':'))
-        {
-            var split = userInfo.Split(':', 2);
-            server.Username = split[0];
-            server.Password = split[1];
-        }
-        else
-        {
-            server.Password = userInfo;
-        }
+        (server.Username, server.Password) = DecodeUserInfo(url.UserInfo, passwordOnly: true);
         var query = Utils.Utils.ParseQueryString(url.Query);
         ResolveTlsQuery(query, server);
         server.ProtoExtra.CongestionControl = GetQueryDecoded(query, "congestion_control");

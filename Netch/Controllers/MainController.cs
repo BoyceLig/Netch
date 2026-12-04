@@ -23,15 +23,25 @@ public static class MainController
     public static IModeController? ModeController { get; private set; }
 
     private static readonly AsyncSemaphore Lock = new(1);
+    private static long _connectionGeneration;
+
+    public static long ConnectionGeneration => Interlocked.Read(ref _connectionGeneration);
 
     public static async Task StartAsync(Server server, Mode? mode = null)
     {
         using var releaser = await Lock.EnterAsync();
+        Interlocked.Increment(ref _connectionGeneration);
 
         Log.Information("Start MainController: {Server} {Mode}", $"{server.ConfigType}", mode == null ? "Null" : $"[{(int)mode.Type}]{mode.i18NRemark}");
 
-        if (await DnsUtils.LookupAsync(server.Address) == null)
-            throw new MessageException(i18N.Translate("Lookup Server hostname failed"));
+        server = (Server)server.Clone();
+        var core = CoreCapabilities.Resolve(server);
+        CoreCapabilities.Validate(server, core);
+        await CoreRuntime.VerifyAsync(core, server);
+        var remoteHosts = CoreConnectionTargets.GetHosts(server);
+        // Populate bootstrap caches before a TUN changes routes. An unavailable
+        // backup peer must not prevent the core from trying its other remotes.
+        await Task.WhenAll(remoteHosts.Select(host => DnsUtils.LookupAsync(host)));
 
         // TODO Disable NAT Type Test setting
         // cache STUN Server ip to prevent "Wrong STUN Server"
@@ -65,16 +75,24 @@ public static class MainController
             // Start Server Controller to get a local socks5 server
             Log.Debug("Server Information: {Data}", $"{server.ConfigType} {server.MaskedData()}");
 
-            ServerController = server.ConfigType is EConfigType.TUIC or EConfigType.Anytls or EConfigType.Naive
-                ? new SingboxController()
-                : new V2rayController();
+            ServerController = CoreCapabilities.CreateController(server);
             Global.MainForm.StatusText(i18N.TranslateFormat("Starting {0}", ServerController.Name));
 
-            TryReleaseTcpPort(ServerController.Socks5LocalPort(), "Socks5");
+            if (ServerController is MihomoController mihomo)
+            {
+                // Mihomo checks TCP and UDP on its actual loopback port. Do not
+                // reclaim the global port when the node may use another one.
+                mihomo.UseTunRouting = ModeController is TUNController;
+            }
+            else
+            {
+                TryReleaseTcpPort(ServerController.Socks5LocalPort(), "Socks5");
+            }
             Socks5Server = await ServerController.StartAsync(server);
+            Socks5Server.RemoteHosts = remoteHosts;
 
             StatusPortInfoText.Socks5Port = (ushort)Socks5Server.Port;
-            StatusPortInfoText.UpdateShareLan();
+            StatusPortInfoText.UpdateShareLan(core == ECoreType.Mihomo);
             //}
 
             // Start Mode Controller
@@ -91,8 +109,7 @@ public static class MainController
         }
         catch (Exception e)
         {
-            releaser.Dispose();
-            await StopAsync();
+            await StopControllersAsync();
 
             switch (e)
             {
@@ -111,28 +128,49 @@ public static class MainController
 
     public static async Task StopAsync()
     {
-        if (Lock.CurrentCount == 0)
-        {
-            (await Lock.EnterAsync()).Dispose();
-            if (ServerController == null && ModeController == null)
-                // stopped
-                return;
+        await StopCoreAsync(null);
+    }
 
-            // else begin stop
-        }
+    public static Task<bool> StopAsync(IServerController expectedController)
+    {
+        return StopCoreAsync(expectedController);
+    }
+
+    private static async Task<bool> StopCoreAsync(IServerController? expectedController)
+    {
+        var controller = ServerController;
+        if (expectedController != null && !ReferenceEquals(controller, expectedController))
+            return false;
+        (controller as SingboxController)?.CancelAuthentication();
+        (controller as MihomoController)?.CancelStartup();
 
         using var _ = await Lock.EnterAsync();
+        if (expectedController != null && !ReferenceEquals(ServerController, expectedController))
+            return false;
+        await StopControllersAsync();
+        return true;
+    }
 
+    private static async Task StopControllersAsync()
+    {
         if (ServerController == null && ModeController == null)
             return;
 
         Log.Information("Stop Main Controller");
         StatusPortInfoText.Reset();
 
+        // Capture synchronous StopAsync failures as faulted tasks too, so one
+        // controller cannot prevent the other from stopping or skip state cleanup.
+        static async Task StopControllerAsync(IController? controller)
+        {
+            if (controller != null)
+                await controller.StopAsync();
+        }
+
         var tasks = new[]
         {
-            ServerController?.StopAsync() ?? Task.CompletedTask,
-            ModeController?.StopAsync() ?? Task.CompletedTask
+            StopControllerAsync(ServerController),
+            StopControllerAsync(ModeController)
         };
 
         try
@@ -146,6 +184,7 @@ public static class MainController
 
         ServerController = null;
         ModeController = null;
+        Socks5Server = null;
 
         using var current = Process.GetCurrentProcess();
         ProcessTuning.Restore(current);
@@ -252,24 +291,9 @@ public static class MainController
         return Socks5ServerTestUtils.DiscoveryNatTypeAsync(Socks5Server, ctx);
     }
 
-    public static async Task<int?> HttpConnectAsync(CancellationToken ctx = default)
+    public static Task<int?> HttpConnectAsync(CancellationToken ctx = default)
     {
-        Debug.Assert(Socks5Server != null, nameof(Socks5Server) + " != null");
-        try
-        {
-            // Await here: returning the task directly meant the catch blocks
-            // below never saw asynchronous failures.
-            return await Socks5ServerTestUtils.HttpConnectAsync(Socks5Server, ctx);
-        }
-        catch (OperationCanceledException)
-        {
-            // ignored
-        }
-        catch (Exception e)
-        {
-            Log.Warning(e, "Unhandled Socks5ServerTestUtils.HttpConnectAsync Exception");
-        }
-
-        return null;
+        var proxy = Socks5Server;
+        return proxy == null ? Task.FromResult<int?>(null) : Socks5ServerTestUtils.HttpConnectAsync(proxy, ctx);
     }
 }

@@ -54,16 +54,42 @@ public class TUNController : IModeController
         _tunConfig = Global.Settings.TUNTAP;
         ValidateConfiguration();
 
-        var remoteHostname = server.RemoteHostname.IsNullOrEmpty() ? server.Address : server.RemoteHostname;
-        // A and AAAA lookups are independent; resolve them in parallel.
-        var remoteIPv4Task = DnsUtils.LookupAsync(remoteHostname, AddressFamily.InterNetwork);
-        var remoteIPv6Task = DnsUtils.LookupAsync(remoteHostname, AddressFamily.InterNetworkV6);
-        var remoteIPv4 = await remoteIPv4Task;
-        var remoteIPv6 = await remoteIPv6Task;
-        if (remoteIPv4 != null)
-            _serverRemoteAddresses.Add(remoteIPv4);
-        if (remoteIPv6 != null && !_serverRemoteAddresses.Contains(remoteIPv6))
-            _serverRemoteAddresses.Add(remoteIPv6);
+        var configuredRemoteHosts = server.RemoteHosts?
+            .Where(host => !string.IsNullOrWhiteSpace(host))
+            .Select(host => CoreConnectionTargets.GetHost(host) ?? throw new MessageException($"Invalid TUN bypass target: {host}"))
+            .Distinct(StringComparer.OrdinalIgnoreCase)
+            .ToArray() ?? [];
+        var remoteHosts = configuredRemoteHosts;
+        if (remoteHosts.Length == 0)
+        {
+            var remoteHostname = server.RemoteHostname.IsNullOrEmpty() ? server.Address : server.RemoteHostname;
+            var legacyHost = CoreConnectionTargets.GetHost(remoteHostname);
+            if (legacyHost == null)
+                throw new MessageException("TUN mode requires an IPv4 or IPv6 address for the proxy server bypass route.");
+            remoteHosts = [legacyHost];
+        }
+
+        var resolvedRemoteHosts = await Task.WhenAll(remoteHosts.Select(async hostname =>
+        {
+            var ipv4Task = DnsUtils.LookupAsync(hostname, AddressFamily.InterNetwork);
+            var ipv6Task = DnsUtils.LookupAsync(hostname, AddressFamily.InterNetworkV6);
+            await Task.WhenAll(ipv4Task, ipv6Task);
+            return (Hostname: hostname, IPv4: await ipv4Task, IPv6: await ipv6Task);
+        }));
+        var unresolvedHosts = resolvedRemoteHosts
+            .Where(result => result.IPv4 == null && result.IPv6 == null)
+            .Select(result => result.Hostname)
+            .ToArray();
+        if (unresolvedHosts.Length > 0)
+            throw new MessageException($"TUN mode could not resolve direct bypass target(s): {string.Join(", ", unresolvedHosts)}");
+
+        foreach (var target in resolvedRemoteHosts)
+        {
+            if (target.IPv4 != null && !_serverRemoteAddresses.Contains(target.IPv4))
+                _serverRemoteAddresses.Add(target.IPv4);
+            if (target.IPv6 != null && !_serverRemoteAddresses.Contains(target.IPv6))
+                _serverRemoteAddresses.Add(target.IPv6);
+        }
 
         if (_serverRemoteAddresses.Count == 0)
             throw new MessageException("TUN mode requires an IPv4 or IPv6 address for the proxy server bypass route.");
@@ -72,21 +98,23 @@ public class TUNController : IModeController
 
         _outbound = NetRoute.GetBestRouteTemplate();
         var requiresIPv6Outbound = RequiresIPv6Outbound();
+        var hasIPv4Fallback = resolvedRemoteHosts.All(target => target.IPv4 != null);
         if (requiresIPv6Outbound || _serverRemoteAddresses.Any(x => x.AddressFamily == AddressFamily.InterNetworkV6))
         {
             try
             {
                 _outbound6 = NetRoute.GetBestRouteTemplate(AddressFamily.InterNetworkV6);
             }
-            catch (MessageException e) when (remoteIPv4 != null && !requiresIPv6Outbound)
+            catch (MessageException e) when (hasIPv4Fallback && !requiresIPv6Outbound)
             {
-                // An optional AAAA result must not make an otherwise usable IPv4
-                // proxy require native IPv6 connectivity.
+                // AAAA results are optional only when every required direct target
+                // also has an A result and no configured route requires IPv6.
                 _serverRemoteAddresses.RemoveAll(x => x.AddressFamily == AddressFamily.InterNetworkV6);
-                Log.Warning(e, "No IPv6 outbound route is available; using the proxy server's IPv4 address {Address}", remoteIPv4);
+                Log.Warning(e, "No IPv6 outbound route is available; using the direct targets' IPv4 addresses {Addresses}",
+                    string.Join(", ", resolvedRemoteHosts.Where(target => target.IPv4 != null).Select(target => target.IPv4)));
             }
         }
-        Log.Information("Resolved proxy server route exclusions: {Addresses}", string.Join(", ", _serverRemoteAddresses));
+        Log.Information("Resolved direct core route exclusions: {Addresses}", string.Join(", ", _serverRemoteAddresses));
 
         await CheckDriverAsync();
 

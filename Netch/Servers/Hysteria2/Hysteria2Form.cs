@@ -9,7 +9,7 @@ public class Hysteria2Form : ServerForm
     public Hysteria2Form(Hysteria2Server? server = default)
     {
         server ??= new Hysteria2Server();
-        Server = server;
+        server = EditServer(server);
 
         CreateTextBox("Auth", "Auth", s => true, s => server.Password = s, server.Password);
         CreateComboBox("Obfs", "Obfs", Constants.Hysteria2Obfs, s => server.ProtoExtra.Obfs = s, server.ProtoExtra.Obfs);

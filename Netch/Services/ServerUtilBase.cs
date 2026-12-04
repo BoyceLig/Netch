@@ -63,7 +63,7 @@ public class ServerUtilBase
             dicQuery.Add("pqv", Utils.Utils.UrlEncode(item.Mldsa65Verify));
         }
 
-        if (item.StreamSecurity.Equals(Constants.StreamSecurity))
+        if (item.StreamSecurity == Constants.StreamSecurity)
         {
             if (item.Alpn.IsNotEmpty())
             {
@@ -351,12 +351,34 @@ public class ServerUtilBase
 
     protected static string ToUri(EConfigType eConfigType, string address, object port, string userInfo, Dictionary<string, string>? dicQuery, string? remark)
     {
-        var query = dicQuery != null
-            ? ("?" + string.Join("&", dicQuery.Select(x => x.Key + "=" + x.Value).ToArray()))
-            : string.Empty;
+        return ToUri(Constants.ProtocolShares[eConfigType], address, port, Utils.Utils.UrlEncode(userInfo ?? string.Empty), dicQuery, remark);
+    }
 
-        var url = $"{Utils.Utils.UrlEncode(userInfo)}@{GetIpv6(address)}:{port}";
-        return $"{Constants.ProtocolShares[eConfigType]}{url}{query}{remark}";
+    // User info and query values passed to this overload are already URI-escaped.
+    protected static string ToUri(string protocol, string address, object port, string escapedUserInfo, Dictionary<string, string>? dicQuery, string? remark)
+    {
+        var query = dicQuery is { Count: > 0 }
+            ? "?" + string.Join("&", dicQuery.Select(x => x.Key + "=" + x.Value))
+            : string.Empty;
+        var userInfo = escapedUserInfo.Length == 0 ? string.Empty : escapedUserInfo + "@";
+        return $"{protocol}{userInfo}{GetIpv6(address)}:{port}{query}{remark}";
+    }
+
+    protected static string EncodeUserInfo(string? username, string? password)
+    {
+        return $"{Utils.Utils.UrlEncode(username ?? string.Empty)}:{Utils.Utils.UrlEncode(password ?? string.Empty)}";
+    }
+
+    protected static (string Username, string Password) DecodeUserInfo(string escapedUserInfo, bool passwordOnly = false)
+    {
+        var separator = escapedUserInfo.IndexOf(':');
+        if (separator < 0)
+        {
+            var value = Utils.Utils.UrlDecode(escapedUserInfo);
+            return passwordOnly ? (string.Empty, value) : (value, string.Empty);
+        }
+
+        return (Utils.Utils.UrlDecode(escapedUserInfo[..separator]), Utils.Utils.UrlDecode(escapedUserInfo[(separator + 1)..]));
     }
 
     protected static string GetQueryValue(NameValueCollection query, string key, string defaultValue = "")
@@ -366,6 +388,7 @@ public class ServerUtilBase
 
     protected static string GetQueryDecoded(NameValueCollection query, string key, string defaultValue = "")
     {
-        return Utils.Utils.UrlDecode(GetQueryValue(query, key, defaultValue));
+        // ParseQueryString has already decoded each component exactly once.
+        return GetQueryValue(query, key, defaultValue);
     }
 }

@@ -3,6 +3,7 @@
 public class SingboxConfig
 {
     public Mux4SboxItem Mux4SboxItem { get; set; } = new();
+    public CoreProfileOptions Advanced { get; set; } = new();
 }
 
 [Serializable]

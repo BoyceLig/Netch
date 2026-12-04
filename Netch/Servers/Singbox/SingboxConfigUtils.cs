@@ -1,8 +1,10 @@
-﻿using Netch.Enums;
+using System.Globalization;
+using System.Text.Json.Nodes;
+using System.Text.RegularExpressions;
+using Netch.Enums;
 using Netch.Manager;
 using Netch.Models;
 using Netch.Utils;
-using System.Text.RegularExpressions;
 
 #pragma warning disable VSTHRD200
 
@@ -10,559 +12,707 @@ namespace Netch.Servers;
 
 public static class SingboxConfigUtils
 {
-    private static readonly string _tag = "CoreConfigSingboxService";
-    public static async Task<SingboxConfig> GenerateClientConfigAsync(Server server)
+    private const string MixedTag = "mixed";
+    private const string ProxyTag = "proxy";
+    private const string EndpointTag = "vpn-endpoint";
+    private const string WireGuardTag = "wireguard-endpoint";
+
+    public static async Task<JsonObject> GenerateClientConfigAsync(Server server)
     {
-        var singboxConfig = new SingboxConfig();
-        singboxConfig.log = new Log4Sbox()
+        var options = SingboxAdvancedConfig.Effective(server);
+        var isEndpoint = CoreCapabilities.IsEndpoint(server);
+        var hysteriaOverrides = server.ConfigType == EConfigType.Hysteria2 ? GetHysteria2Overrides(server, options) : null;
+        var realm = GetHysteria2Realm(hysteriaOverrides);
+        var root = new JsonObject
         {
-            level = Constants.LogLevels[2]
+            ["log"] = new JsonObject { ["level"] = Constants.LogLevels[2] },
+            ["inbounds"] = new JsonArray(GenerateInbound()),
+            ["outbounds"] = new JsonArray(),
+            ["route"] = new JsonObject()
         };
 
-        if (!Utils.Utils.IsIp(server.Address))
+        if (isEndpoint)
         {
-            var resolver = Global.Settings.OutboundDNS_Enabled && Global.Settings.OutboundDNS_UseDomainName
-                ? ParseDnsAddress(Global.Settings.OutboundDNS)
-                : new Server4Sbox { type = "local" };
-            if (resolver != null)
-            {
-                resolver.tag = "OutboundServer";
-                singboxConfig.dns = new Dns4Sbox { servers = [resolver] };
-                if (resolver.type != "dhcp" && resolver.server.IsNotEmpty() && !Utils.Utils.IsIp(resolver.server))
-                {
-                    resolver.domain_resolver = "Bootstrap";
-                    singboxConfig.dns.servers.Add(new Server4Sbox { type = "local", tag = resolver.domain_resolver });
-                }
-                singboxConfig.route = new Route4Sbox
-                {
-                    default_domain_resolver = new Rule4Sbox { server = resolver.tag }
-                };
-            }
+            var endpoint = BuildEndpoint(server, options);
+            SingboxAdvancedConfig.ValidateEndpoint(endpoint, server.ConfigType);
+            root["endpoints"] = new JsonArray(endpoint);
+        }
+        else
+        {
+            AddDns(root, realm == null ? Text(hysteriaOverrides ?? new JsonObject(), "server").NullIfEmpty() ?? server.Address : CoreConnectionTargets.GetHost(Text(realm, "server_url")));
+            root["outbounds"] = new JsonArray(await GenerateOutboundAsync(server, options, root, hysteriaOverrides, realm != null));
         }
 
-        singboxConfig.inbounds = [GenerateInbound()];
-
-        singboxConfig.outbounds = [await GenerateOutbound(server)];
-
-
-        return singboxConfig;
+        SingboxAdvancedConfig.ApplyRoot(root, options, server.ConfigType is EConfigType.OpenVPN or EConfigType.OpenConnect);
+        if (root["route"] is not JsonObject route)
+            throw Error("Root.route must be a JSON object.");
+        route["final"] = isEndpoint ? GetEndpointTag(server.ConfigType) : ProxyTag;
+        return root;
     }
 
-    private static Inbound4Sbox GenerateInbound()
+    private static JsonObject GenerateInbound() => new()
     {
-        var inbound = new Inbound4Sbox();
-        inbound.tag = EInboundProtocol.mixed.ToString();
-        inbound.type = EInboundProtocol.mixed.ToString();
-        inbound.listen = Global.Settings.LocalAddress;
-        inbound.listen_port = Global.Settings.Socks5LocalPort;
-        return inbound;
-    }
+        ["type"] = "mixed",
+        ["tag"] = MixedTag,
+        ["listen"] = Global.Settings.LocalAddress,
+        ["listen_port"] = Global.Settings.Socks5LocalPort
+    };
 
-    private static async Task<Outbound4Sbox> GenerateOutbound(Server node)
+    private static void AddDns(JsonObject root, string? address)
     {
-        var protocolExtra = node.ProtoExtra;
+        if (address != null && Utils.Utils.IsIp(address))
+            return;
+        if (!Global.Settings.OutboundDNS_Enabled)
+            return;
 
-        var ipAddress = node.Address;
+        var resolver = Global.Settings.OutboundDNS_UseDomainName
+            ? ParseDnsAddress(Global.Settings.OutboundDNS)
+            : new JsonObject { ["type"] = "local" };
+        if (resolver == null)
+            return;
 
-        if (Global.Settings.OutboundDNS_Enabled)
+        resolver["tag"] = "OutboundServer";
+        var dns = new JsonObject { ["servers"] = new JsonArray(resolver) };
+        if (Text(resolver, "type") != "dhcp" && !string.IsNullOrEmpty(Text(resolver, "server")) &&
+            !Utils.Utils.IsIp(Text(resolver, "server")))
         {
-            if (!Global.Settings.OutboundDNS_UseDomainName ||
-                (Global.Settings.OutboundDNS_UseDomainName && Global.Settings.OutboundDNS.ToLowerInvariant().StartsWith("tls://")))
-                ipAddress = (await DnsUtils.LookupAsync(node.Address)).ToString();
+            resolver["domain_resolver"] = "Bootstrap";
+            ((JsonArray)dns["servers"]!).Add(new JsonObject { ["type"] = "local", ["tag"] = "Bootstrap" });
         }
+        root["dns"] = dns;
+        ((JsonObject)root["route"]!)["default_domain_resolver"] = "OutboundServer";
 
-        var outbound = new Outbound4Sbox
+        // ECH query resolvers are merged into the generated DNS server list.
+    }
+
+    private static async Task<JsonObject> GenerateOutboundAsync(Server node, CoreProfileOptions options, JsonObject root,
+        JsonObject? hysteriaOverrides, bool useRealm)
+    {
+        var type = ProtocolType(node.ConfigType);
+        var outbound = new JsonObject { ["type"] = type, ["tag"] = ProxyTag };
+        if (!useRealm)
         {
-            server = ipAddress,
-            server_port = node.Port,
-            type = Constants.ProtocolTypes[node.ConfigType],
-        };
+            var address = Text(hysteriaOverrides ?? new JsonObject(), "server").NullIfEmpty() ?? node.Address;
+            if (address.IsNotEmpty() && Global.Settings.OutboundDNS_Enabled &&
+                (!Global.Settings.OutboundDNS_UseDomainName || Global.Settings.OutboundDNS.StartsWith("tls://", StringComparison.OrdinalIgnoreCase)))
+                address = (await DnsUtils.LookupAsync(address)).ToString();
+            outbound["server"] = address;
+            outbound["server_port"] = node.Port;
+        }
 
         switch (node.ConfigType)
         {
             case EConfigType.VMess:
-                {
-                    outbound.uuid = node.Password;
-                    outbound.alter_id = protocolExtra.AlterId ?? 0;
-                    if (Constants.VmessSecurities.Contains(protocolExtra.VmessSecurity))
-                    {
-                        outbound.security = protocolExtra.VmessSecurity;
-                    }
-                    else
-                    {
-                        outbound.security = Constants.DefaultSecurity;
-                    }
-
-                    GenOutboundMux(node, outbound);
-                    GenOutboundTransport(node, outbound);
-                    break;
-                }
+                outbound["uuid"] = node.Password;
+                outbound["alter_id"] = node.ProtoExtra.AlterId ?? 0;
+                outbound["security"] = Constants.VmessSecurities.Contains(node.ProtoExtra.VmessSecurity)
+                    ? node.ProtoExtra.VmessSecurity : Constants.DefaultSecurity;
+                ApplyMux(node, outbound);
+                ApplyTransport(node, outbound);
+                break;
             case EConfigType.Shadowsocks:
-                {
-                    outbound.method = Constants.SsSecuritiesInSingbox.Contains(protocolExtra.SsMethod)
-                        ? protocolExtra.SsMethod : Constants.None;
-                    outbound.password = node.Password;
-
-                    if (node.Network == nameof(ETransport.tcp) && node.HeaderType == Constants.TcpHeaderHttp)
-                    {
-                        outbound.plugin = "obfs-local";
-                        outbound.plugin_opts = $"obfs=http;obfs-host={node.RequestHost};";
-                    }
-                    else
-                    {
-                        var pluginArgs = string.Empty;
-                        if (node.Network == nameof(ETransport.ws))
-                        {
-                            pluginArgs += "mode=websocket;";
-                            pluginArgs += $"host={node.RequestHost};";
-                            // https://github.com/shadowsocks/v2ray-plugin/blob/e9af1cdd2549d528deb20a4ab8d61c5fbe51f306/args.go#L172
-                            // Equal signs and commas [and backslashes] must be escaped with a backslash.
-                            var path = node.Path.Replace("\\", "\\\\").Replace("=", "\\=").Replace(",", "\\,");
-                            pluginArgs += $"path={path};";
-                        }
-                        else if (node.Network == nameof(ETransport.quic))
-                        {
-                            pluginArgs += "mode=quic;";
-                        }
-                        if (node.StreamSecurity == Constants.StreamSecurity)
-                        {
-                            pluginArgs += "tls;";
-                            var certs = CertPemManager.ParsePemChain(node.Cert);
-                            if (certs.Count > 0)
-                            {
-                                var cert = certs.First();
-                                const string beginMarker = "-----BEGIN CERTIFICATE-----\n";
-                                const string endMarker = "\n-----END CERTIFICATE-----";
-
-                                var base64Content = cert.Replace(beginMarker, "").Replace(endMarker, "").Trim();
-
-                                base64Content = base64Content.Replace("=", "\\=");
-
-                                pluginArgs += $"certRaw={base64Content};";
-                            }
-                        }
-                        if (pluginArgs.Length > 0)
-                        {
-                            outbound.plugin = "v2ray-plugin";
-                            pluginArgs += "mux=0;";
-                            // pluginStr remove last ';'
-                            pluginArgs = pluginArgs[..^1];
-                            outbound.plugin_opts = pluginArgs;
-                        }
-                    }
-
-                    GenOutboundMux(node, outbound);
-                    break;
-                }
+                outbound["method"] = Constants.SsSecuritiesInSingbox.Contains(node.ProtoExtra.SsMethod)
+                    ? node.ProtoExtra.SsMethod : Constants.None;
+                outbound["password"] = node.Password;
+                ApplyShadowsocksPlugin(node, outbound);
+                ApplyMux(node, outbound);
+                break;
             case EConfigType.SOCKS:
-                {
-                    outbound.version = "5";
-                    if (node.Username.IsNotEmpty()
-                        && node.Password.IsNotEmpty())
-                    {
-                        outbound.username = node.Username;
-                        outbound.password = node.Password;
-                    }
-                    break;
-                }
+                outbound["version"] = "5";
+                AddCredentials(outbound, node);
+                break;
             case EConfigType.HTTP:
-                {
-                    if (node.Username.IsNotEmpty()
-                        && node.Password.IsNotEmpty())
-                    {
-                        outbound.username = node.Username;
-                        outbound.password = node.Password;
-                    }
-                    break;
-                }
+                AddCredentials(outbound, node);
+                break;
             case EConfigType.VLESS:
-                {
-                    outbound.uuid = node.Password;
-
-                    outbound.packet_encoding = "xudp";
-
-                    if (!protocolExtra.Flow.IsNullOrEmpty())
-                    {
-                        outbound.flow = protocolExtra.Flow;
-                    }
-                    else
-                    {
-                        GenOutboundMux(node, outbound);
-                    }
-
-                    GenOutboundTransport(node, outbound);
-                    break;
-                }
+                outbound["uuid"] = node.Password;
+                outbound["packet_encoding"] = "xudp";
+                if (!string.IsNullOrEmpty(node.ProtoExtra.Flow))
+                    outbound["flow"] = node.ProtoExtra.Flow;
+                else
+                    ApplyMux(node, outbound);
+                ApplyTransport(node, outbound);
+                break;
             case EConfigType.Trojan:
-                {
-                    outbound.password = node.Password;
-
-                    GenOutboundMux(node, outbound);
-                    GenOutboundTransport(node, outbound);
-                    break;
-                }
+                outbound["password"] = node.Password;
+                ApplyMux(node, outbound);
+                ApplyTransport(node, outbound);
+                break;
             case EConfigType.Hysteria2:
-                {
-                    outbound.password = node.Password;
-
-                    if (!protocolExtra.SalamanderPass.IsNullOrEmpty())
-                    {
-                        outbound.obfs = new()
-                        {
-                            type = "salamander",
-                            password = protocolExtra.SalamanderPass.TrimEx(),
-                        };
-                    }
-
-                    outbound.up_mbps = protocolExtra?.UpMbps is { } su and >= 0
-                        ? su
-                        : Global.Settings.HysteriaItem.UpMbps;
-                    outbound.down_mbps = protocolExtra?.DownMbps is { } sd and >= 0
-                        ? sd
-                        : Global.Settings.HysteriaItem.DownMbps;
-                    var ports = protocolExtra?.Ports?.IsNullOrEmpty() == false ? protocolExtra.Ports : null;
-                    if ((!ports.IsNullOrEmpty()) && (ports.Contains(':') || ports.Contains('-') || ports.Contains(',')))
-                    {
-                        outbound.server_port = null;
-                        outbound.server_ports = ports.Split(',')
-                            .Select(p => p.Trim())
-                            .Where(p => p.IsNotEmpty())
-                            .Select(p =>
-                            {
-                                var port = p.Replace('-', ':');
-                                return port.Contains(':') ? port : $"{port}:{port}";
-                            })
-                            .ToList();
-                        outbound.hop_interval = Global.Settings.HysteriaItem.HopInterval >= 5
-                            ? $"{Global.Settings.HysteriaItem.HopInterval}s"
-                            : $"{Constants.Hysteria2DefaultHopInt}s";
-                        if (int.TryParse(protocolExtra.HopInterval, out var hiResult))
-                        {
-                            outbound.hop_interval = hiResult >= 5 ? $"{hiResult}s" : outbound.hop_interval;
-                        }
-                        else if (protocolExtra.HopInterval?.Contains('-') ?? false)
-                        {
-                            // may be a range like 5-10
-                            var parts = protocolExtra.HopInterval.Split('-');
-                            if (parts.Length == 2 && int.TryParse(parts[0], out var hiL) &&
-                                int.TryParse(parts[0], out var hiH))
-                            {
-                                var hi = (hiL + hiH) / 2;
-                                outbound.hop_interval = hi >= 5 ? $"{hi}s" : outbound.hop_interval;
-                            }
-                        }
-                    }
-
-                    break;
-                }
+                ApplyHysteria2(node, outbound);
+                break;
             case EConfigType.TUIC:
-                {
-                    outbound.uuid = node.Username;
-                    outbound.password = node.Password;
-                    outbound.congestion_control = node.HeaderType;
-                    break;
-                }
+                outbound["uuid"] = node.Username;
+                outbound["password"] = node.Password;
+                outbound["congestion_control"] = string.IsNullOrWhiteSpace(node.HeaderType) ? "bbr" : node.HeaderType;
+                if (node.ProtoExtra.Uot == true)
+                    outbound["udp_over_stream"] = true;
+                break;
             case EConfigType.Anytls:
-                {
-                    outbound.password = node.Password;
-                    break;
-                }
+                outbound["password"] = node.Password;
+                break;
             case EConfigType.Naive:
-                {
-                    outbound.username = node.Username;
-                    outbound.password = node.Password;
-                    if (protocolExtra.NaiveQuic == true)
-                    {
-                        outbound.quic = true;
-                        outbound.quic_congestion_control = protocolExtra.CongestionControl.NullIfEmpty();
-                    }
-                    if (protocolExtra.InsecureConcurrency is > 0)
-                        outbound.insecure_concurrency = protocolExtra.InsecureConcurrency;
-                    if (protocolExtra.Uot == true)
-                        outbound.udp_over_tcp = true;
-                    break;
-                }
+                ApplyNaive(node, outbound);
+                break;
+            case EConfigType.MASQUE:
+                outbound["username"] = node.Username;
+                outbound["password"] = node.Password;
+                outbound["path"] = node.ProtoExtra.MasquePath ?? "/";
+                ApplyHeaders(outbound, node.ProtoExtra.MasqueHeaders);
+                break;
+            case EConfigType.Snell:
+                ApplySnell((SnellServer)node, outbound);
+                break;
+            default:
+                throw Error($"{node.ConfigType} is not a sing-box outbound protocol.");
         }
 
-        GenOutboundTls(node, outbound);
-        if (node.ConfigType == EConfigType.Naive && outbound.tls != null)
+        ApplyTls(node, outbound, root, useRealm);
+        if (hysteriaOverrides != null)
+            CoreProfileOptions.MergeObject(outbound, hysteriaOverrides);
+        ApplyProtocolExtra(node, outbound);
+        SingboxAdvancedConfig.ApplyOutbound(outbound, options, node.ConfigType);
+        if (!useRealm && node.ConfigType == EConfigType.Hysteria2)
         {
-            outbound.tls.insecure = null;
-            outbound.tls.alpn = null;
-            outbound.tls.utls = null;
-            outbound.tls.reality = null;
-            outbound.tls.record_fragment = null;
+            if (hysteriaOverrides?.ContainsKey("server_port") == true && !hysteriaOverrides.ContainsKey("server_ports"))
+            {
+                outbound.Remove("server_ports");
+                outbound.Remove("hop_interval");
+                outbound.Remove("hop_interval_max");
+            }
+            if (outbound["server_ports"] != null)
+            {
+                outbound["server_ports"] = NormalizeHysteria2Ports(outbound["server_ports"]!);
+                if (((JsonArray)outbound["server_ports"]!).Count > 0)
+                    outbound.Remove("server_port");
+            }
         }
-
+        SingboxAdvancedConfig.ProtectOutbound(outbound, ProxyTag, type);
         return outbound;
     }
 
-    private static void GenOutboundMux(Server node, Outbound4Sbox outbound)
+    internal static JsonObject BuildEndpoint(Server node, CoreProfileOptions options)
     {
-        try
+        var (type, endpoint) = node switch
         {
-            var muxEnabled = node.MuxEnabled ?? Global.Settings.V2RayConfig.CoreBasicItem.MuxEnabled;
-            if (muxEnabled && Global.Settings.SingboxConfig.Mux4SboxItem.Protocol.IsNotEmpty())
-            {
-                var mux = new Multiplex4Sbox()
-                {
-                    enabled = true,
-                    protocol = Global.Settings.SingboxConfig.Mux4SboxItem.Protocol,
-                    max_connections = Global.Settings.SingboxConfig.Mux4SboxItem.MaxConnections,
-                    padding = Global.Settings.SingboxConfig.Mux4SboxItem.Padding,
-                };
-                outbound.multiplex = mux;
-            }
-        }
-        catch (Exception ex)
+            WireGuardServer wireGuard => ("wireguard", GenerateWireGuardEndpoint(wireGuard)),
+            OpenVPNServer openVpn => ("openvpn-client", GenerateOpenVpnEndpoint(openVpn)),
+            OpenConnectServer openConnect => ("openconnect", GenerateOpenConnectEndpoint(openConnect)),
+            _ => throw Error($"{node.ConfigType} is not a sing-box endpoint protocol.")
+        };
+        if (node.ConfigType is EConfigType.OpenVPN or EConfigType.OpenConnect)
+            MergeEndpointOptions(endpoint, ParseOptionalObject(node.Extra, $"{node.ConfigType} Extra"));
+        var endpointOptions = options.Clone();
+        if (node.ConfigType == EConfigType.OpenVPN && endpointOptions.Endpoint != null)
         {
-            Log.Error(_tag, ex);
+            // A node can switch the native remote form inherited from global defaults.
+            SelectOpenVpnRemote(endpointOptions.Endpoint, node.SingboxOptions?.Endpoint);
+            SelectOpenVpnRemote(endpoint, endpointOptions.Endpoint);
         }
+        SingboxAdvancedConfig.ApplyEndpoint(endpoint, endpointOptions, node.ConfigType);
+        SingboxAdvancedConfig.ProtectEndpoint(endpoint, GetEndpointTag(node.ConfigType), type);
+        return endpoint;
     }
 
-    private static void GenOutboundTransport(Server node, Outbound4Sbox outbound)
+    private static string GetEndpointTag(EConfigType type) => type == EConfigType.WireGuard ? WireGuardTag : EndpointTag;
+
+    private static JsonObject GenerateWireGuardEndpoint(WireGuardServer node)
     {
-        try
+        var addresses = SplitList(node.ProtoExtra.WgInterfaceAddress);
+        var publicKey = node.ProtoExtra.WgPublicKey.NullIfEmpty() ?? node.PublicKey;
+        var peers = new JsonArray();
+        if (node.Address.IsNotEmpty() && node.Port is > 0 and <= 65535 && publicKey.IsNotEmpty())
         {
-            var transport = new Transport4Sbox();
-
-            switch (node.GetNetwork())
+            var peer = new JsonObject
             {
-                case nameof(ETransport.h2):
-                    transport.type = nameof(ETransport.http);
-                    transport.host = node.RequestHost.IsNullOrEmpty() ? null : Utils.Utils.String2List(node.RequestHost);
-                    transport.path = node.Path.NullIfEmpty();
-                    break;
-
-                case nameof(ETransport.tcp):   //http
-                    if (node.HeaderType == Constants.TcpHeaderHttp)
-                    {
-                        transport.type = nameof(ETransport.http);
-                        transport.host = node.RequestHost.IsNullOrEmpty() ? null : Utils.Utils.String2List(node.RequestHost);
-                        transport.path = node.Path.NullIfEmpty();
-                    }
-                    break;
-
-                case nameof(ETransport.ws):
-                    transport.type = nameof(ETransport.ws);
-                    var wsPath = node.Path;
-
-                    // Parse eh and ed parameters from path using regex
-                    if (!wsPath.IsNullOrEmpty())
-                    {
-                        var edRegex = new Regex(@"[?&]ed=(\d+)");
-                        var edMatch = edRegex.Match(wsPath);
-                        if (edMatch.Success && int.TryParse(edMatch.Groups[1].Value, out var edValue))
-                        {
-                            transport.max_early_data = edValue;
-                            transport.early_data_header_name = "Sec-WebSocket-Protocol";
-
-                            wsPath = edRegex.Replace(wsPath, "");
-                            wsPath = wsPath.Replace("?&", "?");
-                            if (wsPath.EndsWith('?'))
-                            {
-                                wsPath = wsPath.TrimEnd('?');
-                            }
-                        }
-
-                        var ehRegex = new Regex(@"[?&]eh=([^&]+)");
-                        var ehMatch = ehRegex.Match(wsPath);
-                        if (ehMatch.Success)
-                        {
-                            transport.early_data_header_name = Uri.UnescapeDataString(ehMatch.Groups[1].Value);
-                        }
-                    }
-
-                    transport.path = wsPath.NullIfEmpty();
-                    if (node.RequestHost.IsNotEmpty())
-                    {
-                        transport.headers = new()
-                        {
-                            Host = node.RequestHost
-                        };
-                    }
-                    break;
-
-                case nameof(ETransport.httpupgrade):
-                    transport.type = nameof(ETransport.httpupgrade);
-                    transport.path = node.Path.NullIfEmpty();
-                    transport.host = node.RequestHost.NullIfEmpty();
-
-                    break;
-
-                case nameof(ETransport.quic):
-                    transport.type = nameof(ETransport.quic);
-                    break;
-
-                case nameof(ETransport.grpc):
-                    transport.type = nameof(ETransport.grpc);
-                    transport.service_name = node.Path;
-                    transport.idle_timeout = Global.Settings.V2RayConfig.GrpcItem.IdleTimeout?.ToString("##s");
-                    transport.ping_timeout = Global.Settings.V2RayConfig.GrpcItem.HealthCheckTimeout?.ToString("##s");
-                    transport.permit_without_stream = Global.Settings.V2RayConfig.GrpcItem.PermitWithoutStream;
-                    break;
-
-                default:
-                    break;
-            }
-            if (transport.type != null)
-            {
-                outbound.transport = transport;
-            }
-        }
-        catch (Exception ex)
-        {
-            Log.Error(_tag, ex);
-        }
-    }
-
-    private static void GenOutboundTls(Server node, Outbound4Sbox outbound)
-    {
-        try
-        {
-            if (node.StreamSecurity is not (Constants.StreamSecurityReality or Constants.StreamSecurity))
-            {
-                return;
-            }
-            if (node.ConfigType is EConfigType.Shadowsocks or EConfigType.SOCKS or EConfigType.WireGuard)
-            {
-                return;
-            }
-            var server_name = string.Empty;
-            if (node.Sni.IsNotEmpty())
-            {
-                server_name = node.Sni;
-            }
-            else if (node.RequestHost.IsNotEmpty())
-            {
-                server_name = Utils.Utils.String2List(node.RequestHost)?.First();
-            }
-            var tls = new Tls4Sbox()
-            {
-                enabled = true,
-                record_fragment = Global.Settings.V2RayConfig.CoreBasicItem.EnableFragment ? true : null,
-                server_name = server_name,
-                insecure = node.AllowInsecure ?? Global.Settings.V2RayConfig.CoreBasicItem.DefAllowInsecure,
-                alpn = node.GetAlpn(),
+                ["address"] = node.Address,
+                ["port"] = node.Port,
+                ["public_key"] = publicKey,
+                ["allowed_ips"] = new JsonArray("0.0.0.0/0", "::/0")
             };
-            if (node.Fingerprint.IsNotEmpty())
+            if (!string.IsNullOrWhiteSpace(node.ProtoExtra.WgPresharedKey))
+                peer["pre_shared_key"] = node.ProtoExtra.WgPresharedKey;
+            if (node.ProtoExtra.WgReserved.IsNotEmpty())
+                peer["reserved"] = new JsonArray(SplitList(node.ProtoExtra.WgReserved).Select(ParseByte).Select(i => (JsonNode)i).ToArray());
+            peers.Add(peer);
+        }
+        return new JsonObject
+        {
+            ["mtu"] = node.ProtoExtra.WgMtu is > 0 ? node.ProtoExtra.WgMtu : 1280,
+            ["address"] = new JsonArray(addresses.Select(value => (JsonNode)value).ToArray()),
+            ["private_key"] = node.Password,
+            ["peers"] = peers
+        };
+    }
+
+    private static JsonObject GenerateOpenVpnEndpoint(OpenVPNServer node)
+    {
+        var endpoint = new JsonObject
+        {
+            ["type"] = "openvpn-client",
+            ["tag"] = EndpointTag,
+            ["system"] = false
+        };
+        if (node.Address.IsNotEmpty()) endpoint["server"] = node.Address;
+        if (node.Port is > 0 and <= 65535) endpoint["server_port"] = node.Port;
+        AddCredentials(endpoint, node);
+        AddCertificateTrust(endpoint, node);
+        return endpoint;
+    }
+
+    private static JsonObject GenerateOpenConnectEndpoint(OpenConnectServer node)
+    {
+        var endpoint = new JsonObject
+        {
+            ["type"] = "openconnect",
+            ["tag"] = EndpointTag,
+            ["system"] = false,
+            ["server"] = OpenConnectServerAddress(node)
+        };
+        AddCredentials(endpoint, node);
+        var tls = new JsonObject();
+        if (node.AllowInsecure == true) tls["insecure"] = true;
+        if (node.Sni.IsNotEmpty()) tls["server_name"] = node.Sni;
+        if (node.Cert.IsNotEmpty()) tls["certificate_authority"] = new JsonArray(node.Cert);
+        if (node.CertSha.IsNotEmpty()) tls["peer_fingerprint"] = new JsonArray(node.CertSha);
+        if (tls.Count > 0) endpoint["tls"] = tls;
+        return endpoint;
+    }
+
+    private static string OpenConnectServerAddress(OpenConnectServer node)
+    {
+        if (node.Address?.Contains("://", StringComparison.Ordinal) == true && Uri.TryCreate(node.Address, UriKind.Absolute, out var uri))
+        {
+            if (!uri.IsDefaultPort || node.Port is < 1 or > 65535)
+                return uri.ToString();
+            return new UriBuilder(uri) { Port = node.Port }.Uri.ToString();
+        }
+        var host = Utils.Utils.IsIpv6(node.Address) ? $"[{node.Address.Trim('[', ']')}]" : node.Address;
+        return $"https://{host}:{(node.Port is > 0 and <= 65535 ? node.Port : 443)}";
+    }
+
+    private static void AddCertificateTrust(JsonObject endpoint, Server node)
+    {
+        if (node.Cert.IsNotEmpty())
+        {
+            endpoint["tls"] = new JsonObject
             {
-                tls.utls = new Utls4Sbox()
-                {
-                    enabled = true,
-                    fingerprint = node.Fingerprint.IsNullOrEmpty() ? Global.Settings.V2RayConfig.CoreBasicItem.DefFingerprint : node.Fingerprint
-                };
-            }
-            if (node.StreamSecurity == Constants.StreamSecurity)
+                ["certificate"] = new JsonArray(node.Cert)
+            };
+        }
+        else if (node.CertSha.IsNotEmpty())
+        {
+            endpoint["tls"] = new JsonObject
             {
-                var certs = CertPemManager.ParsePemChain(node.Cert);
-                if (certs.Count > 0)
+                ["peer_fingerprint"] = new JsonArray(node.CertSha)
+            };
+        }
+    }
+
+    private static void ApplySnell(SnellServer node, JsonObject outbound)
+    {
+        if (node.Version is not (4 or 6))
+            throw Error("Snell version must be 4 or 6.");
+        outbound["version"] = node.Version;
+        outbound["psk"] = node.Password;
+        if (node.UserKey.IsNotEmpty()) outbound["userkey"] = node.UserKey;
+        if (node.Reuse) outbound["reuse"] = true;
+        if (node.Network.IsNotEmpty()) outbound["network"] = new JsonArray(SplitList(node.Network).Select(value => (JsonNode)value).ToArray());
+        if (node.Version == 4)
+        {
+            if (node.ObfsMode.IsNotEmpty()) outbound["obfs_mode"] = node.ObfsMode;
+            if (node.ObfsHost.IsNotEmpty()) outbound["obfs_host"] = node.ObfsHost;
+        }
+        else if (node.Mode.IsNotEmpty())
+            outbound["mode"] = node.Mode;
+    }
+
+    private static void ApplyNaive(Server node, JsonObject outbound)
+    {
+        outbound["username"] = node.Username;
+        outbound["password"] = node.Password;
+        if (node.ProtoExtra.NaiveQuic == true)
+        {
+            outbound["quic"] = true;
+            if (node.ProtoExtra.CongestionControl.IsNotEmpty())
+                outbound["quic_congestion_control"] = node.ProtoExtra.CongestionControl;
+        }
+        if (node.ProtoExtra.InsecureConcurrency is > 0)
+            outbound["insecure_concurrency"] = node.ProtoExtra.InsecureConcurrency;
+        if (node.ProtoExtra.Uot == true)
+            outbound["udp_over_tcp"] = true;
+        ApplyHeaders(outbound, node.ProtoExtra.HttpHeaders);
+    }
+
+    private static void ApplyHysteria2(Server node, JsonObject outbound)
+    {
+        outbound["password"] = node.Password;
+        if (!string.IsNullOrWhiteSpace(node.ProtoExtra.SalamanderPass))
+        {
+            outbound["obfs"] = new JsonObject { ["type"] = "salamander", ["password"] = node.ProtoExtra.SalamanderPass };
+        }
+        else if (node.ProtoExtra.GeckoMinPacketSize.IsNotEmpty() || node.ProtoExtra.GeckoMaxPacketSize.IsNotEmpty())
+        {
+            if (!int.TryParse(node.ProtoExtra.GeckoMinPacketSize, out var min) || !int.TryParse(node.ProtoExtra.GeckoMaxPacketSize, out var max) || min < 1 || max < min || max > 2048)
+                throw Error("Hysteria2 Gecko packet sizes must be an ordered range from 1 to 2048.");
+            outbound["obfs"] = new JsonObject { ["type"] = "gecko", ["min_packet_size"] = min, ["max_packet_size"] = max };
+        }
+        outbound["up_mbps"] = node.ProtoExtra.UpMbps ?? Global.Settings.HysteriaItem.UpMbps;
+        outbound["down_mbps"] = node.ProtoExtra.DownMbps ?? Global.Settings.HysteriaItem.DownMbps;
+        var ports = node.ProtoExtra.Ports;
+        if (ports.IsNotEmpty() && outbound.ContainsKey("server"))
+        {
+            outbound["server_ports"] = NormalizeHysteria2Ports(JsonValue.Create(ports)!);
+            var defaultHop = Math.Max(5, Global.Settings.HysteriaItem.HopInterval);
+            outbound["hop_interval"] = $"{defaultHop}s";
+            var interval = node.ProtoExtra.HopInterval?.Split('-', 2, StringSplitOptions.TrimEntries);
+            if (interval is { Length: > 0 } && int.TryParse(interval[0], out var hop))
+            {
+                outbound["hop_interval"] = $"{Math.Max(5, hop)}s";
+                if (interval.Length == 2)
                 {
-                    tls.certificate = certs;
-                    tls.insecure = false;
+                    if (!int.TryParse(interval[1], out var maxHop) || maxHop < Math.Max(5, hop))
+                        throw Error("Hysteria2 hop interval must be an ordered range of at least five seconds.");
+                    outbound["hop_interval_max"] = $"{maxHop}s";
                 }
             }
-            else if (node.StreamSecurity == Constants.StreamSecurityReality)
-            {
-                tls.reality = new Reality4Sbox()
-                {
-                    enabled = true,
-                    public_key = node.PublicKey,
-                    short_id = node.ShortId
-                };
-                tls.insecure = false;
-            }
-            var (ech, _) = ParseEchParam(node.EchConfigList);
-            if (ech is not null)
-            {
-                tls.ech = ech;
-            }
-            outbound.tls = tls;
-        }
-        catch (Exception ex)
-        {
-            Log.Error(_tag, ex);
+            else if (node.ProtoExtra.HopInterval.IsNotEmpty())
+                outbound["hop_interval"] = node.ProtoExtra.HopInterval;
         }
     }
 
-    private static (Ech4Sbox? ech, Server4Sbox? dnsServer) ParseEchParam(string? echConfig)
+    internal static JsonArray NormalizeHysteria2Ports(JsonNode value)
     {
-        if (echConfig.IsNullOrEmpty())
+        var values = value is JsonArray array ? array.ToArray() : new[] { value };
+        var result = new JsonArray();
+        foreach (var item in values)
         {
-            return (null, null);
-        }
-        if (!echConfig.Contains("://"))
-        {
-            return (new Ech4Sbox()
+            if (item is not JsonValue scalar || !scalar.TryGetValue<string>(out var text))
+                throw Error("Hysteria2 server_ports must contain port or port-range strings.");
+            foreach (var entry in text.Split([',', ';'], StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries))
             {
-                enabled = true,
-                config = [$"-----BEGIN ECH CONFIGS-----\n" +
-                          $"{echConfig}\n" +
-                          $"-----END ECH CONFIGS-----"],
-            }, null);
+                var match = Regex.Match(entry, @"^(\d+)(?:\s*[:-]\s*(\d+))?$");
+                if (!match.Success || !int.TryParse(match.Groups[1].Value, out var first) || first is < 1 or > 65535)
+                    throw Error("Hysteria2 ports must be between 1 and 65535.");
+                var last = first;
+                if (match.Groups[2].Success && (!int.TryParse(match.Groups[2].Value, out last) || last < first || last > 65535))
+                    throw Error("Hysteria2 port ranges must be ordered and between 1 and 65535.");
+                result.Add($"{first}:{last}");
+            }
         }
-        var idx = echConfig.IndexOf('+');
-        // NOTE: query_server_name, since sing-box 1.13.0
-        //var queryServerName = idx > 0 ? echConfig[..idx] : null;
-        var echDnsServer = idx > 0 ? echConfig[(idx + 1)..] : echConfig;
-        return (new Ech4Sbox()
-        {
-            enabled = true,
-            query_server_name = null,
-        }, ParseDnsAddress(echDnsServer));
+        return result;
     }
 
-    private static Server4Sbox? ParseDnsAddress(string address)
+    internal static int? GetHysteria2Port(Server node, JsonObject overrides)
     {
-        var addressFirst = address?.Split(address.Contains(',') ? ',' : ';').FirstOrDefault()?.Trim();
-        if (string.IsNullOrEmpty(addressFirst))
-        {
+        var ports = overrides["server_ports"];
+        if (ports == null && !overrides.ContainsKey("server_ports") && !overrides.ContainsKey("server_port") && node.ProtoExtra.Ports.IsNotEmpty())
+            ports = JsonValue.Create(node.ProtoExtra.Ports);
+        if (ports != null && NormalizeHysteria2Ports(ports).FirstOrDefault() is JsonValue first)
+            return int.Parse(first.GetValue<string>().Split(':')[0], CultureInfo.InvariantCulture);
+        if (overrides["server_port"] is JsonValue port && port.TryGetValue<int>(out var number))
+            return number is > 0 and <= 65535 ? number : null;
+        return node.Port is > 0 and <= 65535 ? node.Port : null;
+    }
+
+    internal static JsonObject GetHysteria2Overrides(Server node, CoreProfileOptions options)
+    {
+        var overrides = new JsonObject();
+        if (node.ProtoExtra?.Hy2RealmUrl.IsNotEmpty() == true)
+            overrides["realm"] = new JsonObject { ["server_url"] = node.ProtoExtra.Hy2RealmUrl };
+        CoreProfileOptions.MergeObject(overrides, ParseOptionalObject(node.Extra, "Hysteria2 Extra"));
+        CoreProfileOptions.MergeObject(overrides, options.Outbound);
+        foreach (var group in new[] { options.Dial, options.Quic })
+            if (group != null && new[] { "realm", "server", "server_port", "server_ports" }.Any(group.ContainsKey))
+                throw Error("Hysteria2 server and realm fields belong in the Outbound group.");
+        return overrides;
+    }
+
+    internal static JsonObject? GetHysteria2Realm(JsonObject? overrides)
+    {
+        if (overrides?["realm"] == null)
             return null;
-        }
-
-        var server = new Server4Sbox();
-
-        if (addressFirst is "local" or "localhost")
-        {
-            server.type = "local";
-            return server;
-        }
-
-        var (domain, scheme, port, path) = Utils.Utils.ParseUrl(addressFirst);
-
-        if (scheme.Equals("dhcp", StringComparison.OrdinalIgnoreCase))
-        {
-            server.type = "dhcp";
-            if ((!domain.IsNullOrEmpty()) && domain != "auto")
-            {
-                server.server = domain;
-            }
-            return server;
-        }
-
-        if (scheme.IsNullOrEmpty())
-        {
-            // udp dns
-            server.type = "udp";
-        }
-        else
-        {
-            // server.type = scheme.ToLower();
-
-            // remove "+local" suffix
-            // TODO: "+local" suffix decide server.detour = "direct" ?
-            server.type = scheme.Replace("+local", "", StringComparison.OrdinalIgnoreCase).ToLower();
-        }
-
-        server.server = domain;
-        if (port != 0)
-        {
-            server.server_port = port;
-        }
-        if ((server.type == "https" || server.type == "h3") && !string.IsNullOrEmpty(path) && path != "/")
-        {
-            server.path = path;
-        }
-        return server;
+        if (overrides["realm"] is not JsonObject realm ||
+            !Uri.TryCreate(Text(realm, "server_url"), UriKind.Absolute, out var uri) ||
+            uri.Scheme is not ("https" or "http") || string.IsNullOrEmpty(uri.Host))
+            throw Error("Hysteria2 Outbound.realm.server_url must be an HTTP(S) URL with a host.");
+        if (new[] { "server", "server_port", "server_ports" }.Any(field => overrides[field] != null))
+            throw Error("Hysteria2 Outbound.realm cannot be combined with server, server_port or server_ports.");
+        if (string.IsNullOrWhiteSpace(Text(realm, "realm_id")))
+            throw Error("Hysteria2 Outbound.realm.realm_id is required.");
+        var stun = realm["stun_servers"];
+        var stunServers = stun is JsonArray array ? array.ToArray() : new[] { stun };
+        if (stunServers.Length == 0 || stunServers.Any(value => value is not JsonValue scalar ||
+                !scalar.TryGetValue<string>(out var address) || CoreConnectionTargets.GetHost(address) == null))
+            throw Error("Hysteria2 Outbound.realm.stun_servers requires at least one STUN host.");
+        return realm;
     }
+
+    private static void ApplyTls(Server node, JsonObject outbound, JsonObject root, bool useRealm)
+    {
+        if (node.ConfigType is EConfigType.SOCKS or EConfigType.HTTP or EConfigType.Shadowsocks or EConfigType.WireGuard or EConfigType.Snell)
+            return;
+        if (node.ConfigType == EConfigType.Naive)
+        {
+            if (node.AllowInsecure == true || node.GetAlpn() is { Count: > 0 } || node.Fingerprint.IsNotEmpty() ||
+                node.StreamSecurity == Constants.StreamSecurityReality || node.CertSha.IsNotEmpty())
+                throw Error("Naive does not support skipping verification, ALPN overrides, fingerprints, REALITY or certificate pins. Use a trusted certificate instead.");
+            var naiveTls = new JsonObject { ["enabled"] = true, ["server_name"] = TlsServerName(node) };
+            if (node.Cert.IsNotEmpty())
+            {
+                var certificates = CertPemManager.ParsePemChain(node.Cert);
+                if (certificates.Count == 0)
+                    throw Error("Naive TLS.certificate requires a PEM certificate.");
+                naiveTls["certificate"] = new JsonArray(certificates.Select(value => (JsonNode)value).ToArray());
+            }
+            var naiveEch = ParseEch(node.EchConfigList);
+            if (naiveEch != null) naiveTls["ech"] = naiveEch.Config;
+            if (naiveEch?.Resolver != null) AddEchResolver(root, naiveEch.Resolver);
+            outbound["tls"] = naiveTls;
+            return;
+        }
+        if (node.StreamSecurity is not (Constants.StreamSecurityReality or Constants.StreamSecurity) && node.ConfigType is not (EConfigType.TUIC or EConfigType.Anytls or EConfigType.Hysteria2))
+            return;
+        if (node.CertSha.IsNotEmpty() && node.Cert.IsNullOrEmpty())
+            throw Error("The legacy Xray certificate fingerprint is not a sing-box public-key pin. Clear the legacy pin and configure TLS.certificate_public_key_sha256 or a trusted certificate.");
+        var tls = new JsonObject { ["enabled"] = true };
+        var serverName = TlsServerName(node, !useRealm);
+        if (serverName.IsNotEmpty()) tls["server_name"] = serverName;
+        if (node.AllowInsecure ?? Global.Settings.V2RayConfig.CoreBasicItem.DefAllowInsecure) tls["insecure"] = true;
+        if (Global.Settings.V2RayConfig.CoreBasicItem.EnableFragment) tls["record_fragment"] = true;
+        if (node.GetAlpn() is { } alpn) tls["alpn"] = new JsonArray(alpn.Select(value => (JsonNode)value).ToArray());
+        if (node.Fingerprint.IsNotEmpty()) tls["utls"] = new JsonObject { ["enabled"] = true, ["fingerprint"] = node.Fingerprint };
+        if (node.StreamSecurity == Constants.StreamSecurityReality)
+        {
+            tls["reality"] = new JsonObject { ["enabled"] = true, ["public_key"] = node.PublicKey, ["short_id"] = node.ShortId };
+            tls["insecure"] = false;
+        }
+        else if (node.Cert.IsNotEmpty())
+        {
+            var certs = CertPemManager.ParsePemChain(node.Cert);
+            if (certs.Count > 0)
+            {
+                tls["certificate"] = new JsonArray(certs.Select(value => (JsonNode)value).ToArray());
+                tls["insecure"] = false;
+            }
+        }
+        var ech = ParseEch(node.EchConfigList);
+        if (ech != null) tls["ech"] = ech.Config;
+        if (ech?.Resolver != null) AddEchResolver(root, ech.Resolver);
+        outbound["tls"] = tls;
+    }
+
+    private static EchSettings? ParseEch(string? value)
+    {
+        if (string.IsNullOrWhiteSpace(value)) return null;
+        if (!value.Contains("://", StringComparison.Ordinal))
+            return new EchSettings(new JsonObject
+            {
+                ["enabled"] = true,
+                ["config"] = new JsonArray($"-----BEGIN ECH CONFIGS-----\n{value}\n-----END ECH CONFIGS-----")
+            }, null);
+        var separator = value.IndexOf('+');
+        var queryName = separator > 0 ? value[..separator] : string.Empty;
+        var resolverAddress = separator > 0 ? value[(separator + 1)..] : value;
+        var ech = new JsonObject { ["enabled"] = true };
+        if (queryName.IsNotEmpty()) ech["query_server_name"] = queryName;
+        var resolver = ParseDnsAddress(resolverAddress);
+        if (resolver != null) resolver["tag"] = "EchResolver";
+        return new EchSettings(ech, resolver);
+    }
+
+    private static void AddEchResolver(JsonObject root, JsonObject resolver)
+    {
+        var dns = root["dns"] as JsonObject ?? new JsonObject();
+        root["dns"] = dns;
+        var servers = dns["servers"] as JsonArray ?? new JsonArray();
+        dns["servers"] = servers;
+        if (!servers.OfType<JsonObject>().Any(server => Text(server, "tag") == "EchResolver"))
+        {
+            if (!string.IsNullOrWhiteSpace(Text(resolver, "server")) && !Utils.Utils.IsIp(Text(resolver, "server")) &&
+                !dnsServersContainBootstrap(servers))
+            {
+                resolver["domain_resolver"] = "EchBootstrap";
+                servers.Add(new JsonObject { ["type"] = "local", ["tag"] = "EchBootstrap" });
+            }
+            servers.Add((JsonObject)resolver.DeepClone());
+        }
+        if (dns["final"] == null)
+            dns["final"] = "EchResolver";
+    }
+
+    private static bool dnsServersContainBootstrap(JsonArray servers) =>
+        servers.OfType<JsonObject>().Any(server => Text(server, "tag") == "EchBootstrap");
+
+    private sealed record EchSettings(JsonObject Config, JsonObject? Resolver);
+
+    private static void ApplyTransport(Server node, JsonObject outbound)
+    {
+        var transport = new JsonObject();
+        switch (CoreCapabilities.NormalizeTransport(node.Network, ECoreType.Singbox))
+        {
+            case nameof(ETransport.h2):
+            case nameof(ETransport.tcp) when node.HeaderType == Constants.TcpHeaderHttp:
+                transport["type"] = "http";
+                if (node.RequestHost.IsNotEmpty()) transport["host"] = new JsonArray(SplitList(node.RequestHost).Select(value => (JsonNode)value).ToArray());
+                if (node.Path.IsNotEmpty()) transport["path"] = node.Path;
+                break;
+            case nameof(ETransport.ws):
+                transport["type"] = "ws";
+                var path = node.Path;
+                var ed = Regex.Match(path ?? string.Empty, @"[?&]ed=(\d+)");
+                if (ed.Success && int.TryParse(ed.Groups[1].Value, out var earlyData))
+                {
+                    transport["max_early_data"] = earlyData;
+                    transport["early_data_header_name"] = "Sec-WebSocket-Protocol";
+                    path = Regex.Replace(path, @"[?&]ed=\d+", string.Empty).TrimEnd('?');
+                }
+                var eh = Regex.Match(path ?? string.Empty, @"[?&]eh=([^&]+)");
+                if (eh.Success)
+                {
+                    transport["early_data_header_name"] = Uri.UnescapeDataString(eh.Groups[1].Value);
+                    path = Regex.Replace(path, @"[?&]eh=[^&]+", string.Empty).TrimEnd('?');
+                }
+                if (path.IsNotEmpty()) transport["path"] = path;
+                if (node.RequestHost.IsNotEmpty()) transport["headers"] = new JsonObject { ["Host"] = node.RequestHost };
+                break;
+            case nameof(ETransport.httpupgrade):
+                transport["type"] = "httpupgrade";
+                if (node.Path.IsNotEmpty()) transport["path"] = node.Path;
+                if (node.RequestHost.IsNotEmpty()) transport["host"] = node.RequestHost;
+                break;
+            case nameof(ETransport.quic):
+                transport["type"] = "quic";
+                break;
+            case nameof(ETransport.grpc):
+                transport["type"] = "grpc";
+                if (node.Path.IsNotEmpty()) transport["service_name"] = node.Path;
+                break;
+        }
+        if (transport.Count > 0) outbound["transport"] = transport;
+    }
+
+    private static void ApplyMux(Server node, JsonObject outbound)
+    {
+        var enabled = node.MuxEnabled ?? Global.Settings.V2RayConfig.CoreBasicItem.MuxEnabled;
+        if (!enabled || Global.Settings.SingboxConfig.Mux4SboxItem.Protocol.IsNullOrEmpty())
+            return;
+        outbound["multiplex"] = new JsonObject
+        {
+            ["enabled"] = true,
+            ["protocol"] = Global.Settings.SingboxConfig.Mux4SboxItem.Protocol,
+            ["max_connections"] = Global.Settings.SingboxConfig.Mux4SboxItem.MaxConnections,
+            ["padding"] = Global.Settings.SingboxConfig.Mux4SboxItem.Padding
+        };
+    }
+
+    private static void ApplyShadowsocksPlugin(Server node, JsonObject outbound)
+    {
+        if (node.Network == nameof(ETransport.tcp) && node.HeaderType == Constants.TcpHeaderHttp)
+        {
+            outbound["plugin"] = "obfs-local";
+            outbound["plugin_opts"] = $"obfs=http;obfs-host={node.RequestHost};";
+        }
+    }
+
+    private static void ApplyProtocolExtra(Server node, JsonObject outbound)
+    {
+        if (node.ConfigType is EConfigType.Naive or EConfigType.Hysteria2 or EConfigType.Snell)
+            return;
+        var extra = ParseOptionalObject(node.Extra, $"{node.ConfigType} Extra");
+        if (extra is { Count: > 0 }) CoreProfileOptions.MergeObject(outbound, extra);
+    }
+
+    private static void MergeEndpointOptions(JsonObject target, JsonObject? source)
+    {
+        SelectOpenVpnRemote(target, source);
+        CoreProfileOptions.MergeObject(target, source);
+    }
+
+    private static void SelectOpenVpnRemote(JsonObject target, JsonObject? source)
+    {
+        if (source == null)
+            return;
+        if (source["servers"] is JsonArray { Count: > 0 } && string.IsNullOrWhiteSpace(Text(source, "server")))
+        {
+            target.Remove("server");
+            target.Remove("server_port");
+        }
+        else if (Text(source, "server").IsNotEmpty() && source["servers"] == null)
+            target.Remove("servers");
+    }
+
+    private static JsonObject? ParseOptionalObject(string? text, string field)
+    {
+        if (string.IsNullOrWhiteSpace(text)) return null;
+        return CoreProfileOptions.ParseObject(text, field);
+    }
+
+    private static void AddCredentials(JsonObject target, Server node)
+    {
+        if (node.Username.IsNotEmpty()) target["username"] = node.Username;
+        if (node.Password.IsNotEmpty()) target["password"] = node.Password;
+    }
+
+    private static void ApplyHeaders(JsonObject target, string? text)
+    {
+        if (string.IsNullOrWhiteSpace(text)) return;
+        var headers = new JsonObject();
+        foreach (var line in text.GetLines())
+        {
+            var index = line.IndexOf(':');
+            if (index <= 0) throw Error("HTTP headers must use one Name: Value entry per line.");
+            headers[line[..index].Trim()] = line[(index + 1)..].Trim();
+        }
+        target["extra_headers"] = headers;
+    }
+
+    private static string TlsServerName(Server node, bool useAddress = true)
+    {
+        if (node.Sni.IsNotEmpty()) return node.Sni;
+        if (node.RequestHost.IsNotEmpty()) return SplitList(node.RequestHost).FirstOrDefault() ?? string.Empty;
+        return useAddress ? node.Address : string.Empty;
+    }
+
+    private static string ProtocolType(EConfigType type) => type switch
+    {
+        EConfigType.VMess => "vmess",
+        EConfigType.Shadowsocks => "shadowsocks",
+        EConfigType.SOCKS => "socks",
+        EConfigType.HTTP => "http",
+        EConfigType.VLESS => "vless",
+        EConfigType.Trojan => "trojan",
+        EConfigType.Hysteria2 => "hysteria2",
+        EConfigType.TUIC => "tuic",
+        EConfigType.Anytls => "anytls",
+        EConfigType.Naive => "naive",
+        EConfigType.MASQUE => "masque",
+        EConfigType.Snell => "snell",
+        _ => throw Error($"No sing-box outbound mapping exists for {type}.")
+    };
+
+    private static JsonObject? ParseDnsAddress(string? address)
+    {
+        var first = address?.Split(address.Contains(',') ? ',' : ';').FirstOrDefault()?.Trim();
+        if (string.IsNullOrWhiteSpace(first)) return null;
+        if (first is "local" or "localhost") return new JsonObject { ["type"] = "local" };
+        var (domain, scheme, port, path) = Utils.Utils.ParseUrl(first);
+        var type = scheme.IsNullOrEmpty() ? "udp" : scheme.Replace("+local", "", StringComparison.OrdinalIgnoreCase).ToLowerInvariant();
+        var dns = new JsonObject { ["type"] = type, ["server"] = domain };
+        if (port != 0) dns["server_port"] = port;
+        if (type is "https" or "h3" && path.IsNotEmpty() && path != "/") dns["path"] = path;
+        return dns;
+    }
+
+    private static List<string> SplitList(string? text) => string.IsNullOrWhiteSpace(text)
+        ? []
+        : text.Split([',', ';'], StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries).ToList();
+
+    private static int ParseByte(string text) => byte.TryParse(text, NumberStyles.None, CultureInfo.InvariantCulture, out var value)
+        ? value
+        : throw Error("WireGuard reserved must contain three bytes.");
+
+    private static string Text(JsonObject obj, string key) => obj[key] is JsonValue value && value.TryGetValue<string>(out var text) ? text : string.Empty;
+
+    private static MessageException Error(string message) => new("Sing-box: " + message);
 }

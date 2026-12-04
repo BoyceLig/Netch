@@ -6,13 +6,39 @@ using System.Text.Json.Serialization;
 
 namespace Netch.Models;
 
+public enum DelayTestState
+{
+    Untested,
+    Testing,
+    Reachable,
+    Unreachable,
+    Error
+}
+
 public abstract class Server : ICloneable
 {
+    private int _delay = -1;
+    private int _lastCompletedDelay = -1;
+    private int _pingGeneration;
+    private object _delayLock = new();
+
     /// <summary>
-    ///     延迟
+    ///     Direct TCP/ICMP delay in milliseconds, or a legacy negative state code.
     /// </summary>
     [JsonIgnore]
-    public int Delay { get; private set; } = -1;
+    public int Delay => Volatile.Read(ref _delay);
+
+    [JsonIgnore]
+    public DelayTestState DelayState => Delay switch
+    {
+        -1 => DelayTestState.Untested,
+        -3 => DelayTestState.Testing,
+        -2 => DelayTestState.Unreachable,
+        < 0 => DelayTestState.Error,
+        _ => DelayTestState.Reachable
+    };
+
+    public event EventHandler? DelayChanged;
 
     /// <summary>
     ///     组
@@ -51,6 +77,10 @@ public abstract class Server : ICloneable
 
     public ProtocolExtraItem ProtoExtra { get; set; } = new ProtocolExtraItem();
 
+    public ECoreType Core { get; set; } = ECoreType.Auto;
+    public CoreProfileOptions XrayOptions { get; set; } = new();
+    public CoreProfileOptions SingboxOptions { get; set; } = new();
+
     /// <summary>
     ///     倍率
     /// </summary>
@@ -64,7 +94,15 @@ public abstract class Server : ICloneable
 
     public object Clone()
     {
-        return MemberwiseClone();
+        var copy = (Server)MemberwiseClone();
+        copy._delayLock = new object();
+        copy._pingGeneration = 0;
+        copy._delay = copy._lastCompletedDelay;
+        copy.DelayChanged = null;
+        copy.ProtoExtra = ProtoExtra is null ? new ProtocolExtraItem() : ProtoExtra with { };
+        copy.XrayOptions = XrayOptions?.Clone() ?? new CoreProfileOptions();
+        copy.SingboxOptions = SingboxOptions?.Clone() ?? new CoreProfileOptions();
+        return copy;
     }
 
     /// <summary>
@@ -86,23 +124,40 @@ public abstract class Server : ICloneable
     ///     测试延迟
     /// </summary>
     /// <returns>延迟</returns>
-    public async Task<int> PingAsync()
+    public async Task<int> PingAsync(CancellationToken cancellationToken = default)
     {
+        cancellationToken.ThrowIfCancellationRequested();
+        int generation;
+        lock (_delayLock)
+            generation = ++_pingGeneration;
+        UpdateDelay(generation, -3);
+
         try
         {
-            var destination = await DnsUtils.LookupAsync(hostname: Address, dns: Global.Settings.OutboundDNS);
+            var target = CoreConnectionTargets.GetPingTarget(this);
+            if (target == null)
+                return Complete(-2);
+            var destination = await DnsUtils.LookupAsync(hostname: target.Host, dns: Global.Settings.OutboundDNS).WaitAsync(cancellationToken);
             if (destination == null)
-                return Delay = -2;
+                return Complete(-2);
 
             const int timeout = 1000;
+            var tcping = Global.Settings.ServerTCPing;
+            var port = target.Port ?? Port;
+            if (tcping && port is < 1 or > 65535)
+                return Complete(-2);
 
             async Task<int> PingCoreAsync()
             {
                 try
                 {
-                    return Global.Settings.ServerTCPing
-                        ? await Utils.Utils.TCPingAsync(destination, Port, timeout)
+                    return tcping
+                        ? await Utils.Utils.TCPingAsync(destination, port, timeout, cancellationToken)
                         : await Utils.Utils.ICMPingAsync(destination, timeout);
+                }
+                catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+                {
+                    throw;
                 }
                 catch (Exception)
                 {
@@ -110,20 +165,59 @@ public abstract class Server : ICloneable
                 }
             }
 
-            // Take the best of three probes. Waiting for the first one to finish
-            // reported failures (refused/unreachable return immediately) even when
-            // the other probes succeeded.
-            var results = await Task.WhenAll(PingCoreAsync(), PingCoreAsync(), PingCoreAsync());
+            // Take the best of three direct probes; no proxy/authentication test
+            // is implied by a reachable TCP port or an ICMP reply.
+            var results = await Task.WhenAll(PingCoreAsync(), PingCoreAsync(), PingCoreAsync()).WaitAsync(cancellationToken);
+            cancellationToken.ThrowIfCancellationRequested();
             var succeeded = results.Where(r => r >= 0 && r < timeout).ToArray();
-            if (succeeded.Length > 0)
-                return Delay = succeeded.Min();
-
-            return Delay = results.Contains(timeout) ? timeout : results.Max();
+            return Complete(succeeded.Length > 0 ? succeeded.Min() : results.Any(r => r >= timeout || r == -2) ? -2 : -4);
+        }
+        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+        {
+            // A canceled connection's probe must not replace a newer result or
+            // leave this server permanently marked as testing.
+            RestoreDelay(generation);
+            throw;
         }
         catch (Exception)
         {
-            return Delay = -4;
+            return Complete(-4);
         }
+
+        int Complete(int delay)
+        {
+            if (cancellationToken.IsCancellationRequested)
+            {
+                RestoreDelay(generation);
+                cancellationToken.ThrowIfCancellationRequested();
+            }
+            UpdateDelay(generation, delay);
+            return delay;
+        }
+    }
+
+    private void RestoreDelay(int generation)
+    {
+        lock (_delayLock)
+        {
+            if (generation != _pingGeneration || _delay != -3)
+                return;
+            Volatile.Write(ref _delay, _lastCompletedDelay);
+        }
+        DelayChanged?.Invoke(this, EventArgs.Empty);
+    }
+
+    private void UpdateDelay(int generation, int delay)
+    {
+        lock (_delayLock)
+        {
+            if (generation != _pingGeneration)
+                return;
+            Volatile.Write(ref _delay, delay);
+            if (delay != -3)
+                _lastCompletedDelay = delay;
+        }
+        DelayChanged?.Invoke(this, EventArgs.Empty);
     }
 
     public List<string>? GetAlpn()

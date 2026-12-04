@@ -126,19 +126,23 @@ public abstract class Guard
             string? line;
             while ((line = await reader.ReadLineAsync()) != null)
             {
-                await _outputLock.WaitAsync();
-                try
+                var filteredLine = FilterLogLine(line);
+                if (filteredLine != null)
                 {
-                    var writer = _logStreamWriter;
-                    if (writer != null)
-                        await writer.WriteLineAsync(line);
-                }
-                finally
-                {
-                    _outputLock.Release();
-                }
+                    await _outputLock.WaitAsync();
+                    try
+                    {
+                        var writer = _logStreamWriter;
+                        if (writer != null)
+                            await writer.WriteLineAsync(filteredLine);
+                    }
+                    finally
+                    {
+                        _outputLock.Release();
+                    }
 
-                OnReadNewLine(line);
+                    OnReadNewLine(filteredLine);
+                }
 
                 if (State == State.Starting)
                 {
@@ -231,6 +235,11 @@ public abstract class Guard
 
     protected virtual void OnStarted()
     {
+    }
+
+    protected virtual string? FilterLogLine(string line)
+    {
+        return line;
     }
 
     protected virtual void OnReadNewLine(string line)

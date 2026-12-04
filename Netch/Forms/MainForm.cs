@@ -4,6 +4,7 @@ using Netch.Controllers;
 using Netch.Enums;
 using Netch.Forms.ModeForms;
 using Netch.Interfaces;
+using Netch.Servers;
 using Netch.Models;
 using Netch.Models.Modes;
 using Netch.Properties;
@@ -48,6 +49,14 @@ public partial class MainForm : Form
 
         // 监听电源事件
         SystemEvents.PowerModeChanged += SystemEvents_PowerModeChanged;
+        Disposed += (_, _) =>
+        {
+            SystemEvents.PowerModeChanged -= SystemEvents_PowerModeChanged;
+            CancelConnectionTests();
+            foreach (var server in _observedDelayServers)
+                server.DelayChanged -= Server_DelayChanged;
+            _observedDelayServers.Clear();
+        };
     }
 
     private void AddAddServerToolStripMenuItems()
@@ -106,9 +115,7 @@ public partial class MainForm : Form
 
     private void RecordSize()
     {
-        _numberBoxWidth = ServerComboBox.Width / 10;
-        _numberBoxX = _numberBoxWidth * 9;
-        _numberBoxWrap = _numberBoxWidth / 30;
+        RecordDelaySize();
 
         _configurationGroupBoxHeight = ConfigurationGroupBox.Height;
         _profileConfigurationHeight = ConfigurationGroupBox.Controls[0].Height / 3; // 因为 AutoSize, 所以得到的是Controls的总高度
@@ -205,6 +212,8 @@ public partial class MainForm : Form
         UsedBandwidthLabel.Text = $@"{i18N.Translate("Used", ": ")}0 KB";
         State = State;
         VersionLabel.Text = UpdateChecker.Version;
+        RecordDelaySize();
+        ServerComboBox.Invalidate();
     }
 
     #endregion
@@ -627,6 +636,8 @@ public partial class MainForm : Form
             return;
         }
 
+        var uiGeneration = ++_connectionUiGeneration;
+        var connectionGeneration = MainController.ConnectionGeneration + 1;
         State = State.Starting;
 
         try
@@ -635,12 +646,19 @@ public partial class MainForm : Form
         }
         catch (Exception exception)
         {
+            if (uiGeneration != _connectionUiGeneration || IsDisposed)
+                return;
             State = State.Stopped;
             StatusText(i18N.Translate("Start failed"));
             MessageBoxX.Show(exception.Message, LogLevel.ERROR);
             return;
         }
 
+        var controller = MainController.ServerController;
+        if (uiGeneration != _connectionUiGeneration || State != State.Starting ||
+            connectionGeneration != MainController.ConnectionGeneration || controller == null || MainController.Socks5Server == null ||
+            !ReferenceEquals(MainController.ServerController, controller))
+            return;
         State = State.Started;
 
         Task.Run(Bandwidth.NetTrafficAsync).Forget();
@@ -650,45 +668,50 @@ public partial class MainForm : Form
         if (Global.Settings.MinimizeWhenStarted)
             Minimize();
 
-        // 自动检测延迟
-        async Task StartedPingAsync(CancellationToken token)
+        // Preserve the existing started-ping interval and its disabled meaning.
+        var cts = new CancellationTokenSource();
+        _startedPingCts = cts;
+        StartedPingAsync().Forget();
+
+        async Task StartedPingAsync()
         {
             try
             {
-                while (State == State.Started && !token.IsCancellationRequested)
+                while (IsCurrentConnection(uiGeneration, connectionGeneration, controller) && !cts.IsCancellationRequested)
                 {
                     if (Global.Settings.StartedPingInterval >= 0)
                     {
-                        await server.PingAsync();
-                        ServerComboBox.Invalidate();
-
-                        // 0 used to spin in a tight probe loop; keep at least one
-                        // second between probes.
-                        await Task.Delay(Math.Max(1, Global.Settings.StartedPingInterval) * 1000, token);
+                        await server.PingAsync(cts.Token);
+                        await Task.Delay((int)Math.Min(int.MaxValue, Math.Max(1L, Global.Settings.StartedPingInterval) * 1000), cts.Token);
                     }
                     else
                     {
-                        await Task.Delay(5000, token);
+                        await Task.Delay(5000, cts.Token);
                     }
                 }
             }
-            catch (OperationCanceledException)
+            catch (OperationCanceledException) when (cts.IsCancellationRequested)
             {
                 // stopped or restarted
             }
+            finally
+            {
+                if (ReferenceEquals(_startedPingCts, cts))
+                    _startedPingCts = null;
+                cts.Dispose();
+            }
         }
-
-        // A quick stop/start must not leave the previous loop running.
-        if (_startedPingCts != null)
-        {
-            await _startedPingCts.CancelAsync();
-            _startedPingCts.Dispose();
-        }
-        _startedPingCts = new CancellationTokenSource();
-        StartedPingAsync(_startedPingCts.Token).Forget();
     }
 
     private CancellationTokenSource? _startedPingCts;
+    private long _connectionUiGeneration;
+
+    private bool IsCurrentConnection(long uiGeneration, long connectionGeneration, IServerController? controller)
+    {
+        return !IsDisposed && State == State.Started && uiGeneration == _connectionUiGeneration &&
+            connectionGeneration == MainController.ConnectionGeneration && controller != null &&
+            ReferenceEquals(MainController.ServerController, controller);
+    }
 
     #endregion
 
@@ -722,11 +745,42 @@ public partial class MainForm : Form
 
     #region Server
 
+    private readonly HashSet<Server> _observedDelayServers = new();
+    private int _delayRefreshQueued;
+
     private void LoadServers()
     {
+        foreach (var server in _observedDelayServers)
+            server.DelayChanged -= Server_DelayChanged;
+        _observedDelayServers.Clear();
+
+        var servers = Global.Settings.Server.ToArray();
+        foreach (var server in servers)
+            if (_observedDelayServers.Add(server))
+                server.DelayChanged += Server_DelayChanged;
+
         ServerComboBox.Items.Clear();
-        ServerComboBox.Items.AddRange(Global.Settings.Server.Cast<object>().ToArray());
+        ServerComboBox.Items.AddRange(servers.Cast<object>().ToArray());
         SelectLastServer();
+    }
+
+    private void Server_DelayChanged(object? sender, EventArgs e)
+    {
+        if (IsDisposed || !IsHandleCreated || Interlocked.Exchange(ref _delayRefreshQueued, 1) != 0)
+            return;
+        try
+        {
+            BeginInvoke((Action)(() =>
+            {
+                Interlocked.Exchange(ref _delayRefreshQueued, 0);
+                if (!IsDisposed)
+                    ServerComboBox.Invalidate();
+            }));
+        }
+        catch (InvalidOperationException)
+        {
+            Interlocked.Exchange(ref _delayRefreshQueued, 0);
+        }
     }
 
     private void SelectLastServer()
@@ -764,14 +818,16 @@ public partial class MainForm : Form
 
     public async void SpeedPictureBox_Click(object sender, EventArgs e)
     {
+        var uiGeneration = _connectionUiGeneration;
         void Enable()
         {
-            ServerComboBox.Refresh();
-            //Enabled = true;
-            StatusText();
+            if (IsDisposed)
+                return;
+            ServerComboBox.Invalidate();
+            if (uiGeneration == _connectionUiGeneration)
+                StatusText();
         }
 
-        //Enabled = false;
         StatusText(i18N.Translate("Testing"));
 
         if (!IsWaiting() || ModifierKeys == Keys.Control)
@@ -1150,23 +1206,121 @@ public partial class MainForm : Form
 
     public async Task StopAsync()
     {
-        if (IsWaiting())
-            return;
-
-        await StopCoreAsync();
+        await RunOnUiThreadAsync(() => IsWaiting() ? Task.FromResult(false) : StopCoreAsync());
     }
 
-    private async Task StopCoreAsync()
+    public Task<bool> StopAsync(IServerController expectedController)
     {
+        return RunOnUiThreadAsync(() => StopCoreAsync(expectedController));
+    }
+
+    /// <summary>
+    ///     Stop and report an unexpected exit only while this controller still
+    ///     belongs to the current connection. Safe to call from a core thread.
+    /// </summary>
+    public async Task ReportCoreFailureAsync(IServerController expectedController, string message)
+    {
+        await RunOnUiThreadAsync(async () =>
+        {
+            if (!ReferenceEquals(MainController.ServerController, expectedController))
+                return false;
+            var generation = MainController.ConnectionGeneration;
+            var stopTask = StopCoreAsync(expectedController);
+            var uiGeneration = _connectionUiGeneration;
+            if (!await stopTask)
+                return false;
+            if (IsDisposed || uiGeneration != _connectionUiGeneration || generation != MainController.ConnectionGeneration ||
+                MainController.ServerController != null || State != State.Stopped)
+                return false;
+
+            var translated = i18N.Translate(message);
+            StatusText(translated);
+            NotifyTip(translated, info: false);
+            return true;
+        });
+    }
+
+    private async Task<bool> RunOnUiThreadAsync(Func<Task<bool>> action)
+    {
+        if (IsDisposed || !IsHandleCreated)
+            return false;
+        if (!InvokeRequired)
+            return await action();
+
+        var completion = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+        void OwnerDisposed(object? sender, EventArgs e) => completion.TrySetResult(false);
+        Disposed += OwnerDisposed;
+        try
+        {
+            if (IsDisposed)
+                return false;
+            BeginInvoke((Action)(() => CompleteAsync().Forget()));
+            return await completion.Task;
+        }
+        catch (InvalidOperationException)
+        {
+            return false;
+        }
+        finally
+        {
+            Disposed -= OwnerDisposed;
+        }
+
+        async Task CompleteAsync()
+        {
+            try
+            {
+                completion.TrySetResult(!IsDisposed && await action());
+            }
+            catch (Exception exception)
+            {
+                completion.TrySetException(exception);
+            }
+        }
+    }
+
+    private void CancelConnectionTests()
+    {
+        var ping = _startedPingCts;
+        var discovery = _discoveryNatCts;
+        var http = _httpConnectCts;
+        _startedPingCts = _discoveryNatCts = _httpConnectCts = null;
+        ping?.Cancel();
+        discovery?.Cancel();
+        http?.Cancel();
+    }
+
+    private Task<bool>? _stopTask;
+    private long _stoppingGeneration;
+
+    private Task<bool> StopCoreAsync(IServerController? expectedController = null)
+    {
+        if (expectedController != null && !ReferenceEquals(MainController.ServerController, expectedController))
+            return Task.FromResult(false);
+        var generation = MainController.ConnectionGeneration;
+        if (_stopTask is { IsCompleted: false } && _stoppingGeneration == generation)
+            return _stopTask;
+        _stoppingGeneration = generation;
+        return _stopTask = StopCurrentCoreAsync(expectedController);
+    }
+
+    private async Task<bool> StopCurrentCoreAsync(IServerController? expectedController)
+    {
+        var generation = MainController.ConnectionGeneration;
+        var uiGeneration = ++_connectionUiGeneration;
+        (MainController.ServerController as SingboxController)?.CancelAuthentication();
         State = State.Stopping;
-        if (_startedPingCts != null)
-            await _startedPingCts.CancelAsync();
-        if (_discoveryNatCts != null)
-            await _discoveryNatCts.CancelAsync();
-        if (_httpConnectCts != null)
-            await _httpConnectCts.CancelAsync();
-        await MainController.StopAsync();
+        CancelConnectionTests();
+
+        if (expectedController == null)
+            await MainController.StopAsync();
+        else if (!await MainController.StopAsync(expectedController))
+            return false;
+        if (IsDisposed || uiGeneration != _connectionUiGeneration || generation != MainController.ConnectionGeneration ||
+            MainController.ServerController != null)
+            return false;
         State = State.Stopped;
+        return true;
     }
 
     private bool IsWaiting() => IsWaiting(_state);
@@ -1231,7 +1385,10 @@ public partial class MainForm : Form
     private void ConnectivityStatusVisible(bool visible)
     {
         if (!visible)
+        {
             HttpStatusLabel.Text = NatTypeStatusLabel.Text = "";
+            HttpStatusLabel.Enabled = NatTypeStatusLabel.Enabled = true;
+        }
 
         HttpStatusLabel.Visible = NatTypeStatusLabel.Visible = NatTypeStatusLightLabel.Visible = visible;
     }
@@ -1276,57 +1433,68 @@ public partial class MainForm : Form
 
     private async Task DiscoveryNatTypeAsync()
     {
-        NatTypeStatusLabel.Enabled = false;
-        UpdateNatTypeStatusLabelText(i18N.Translate("Testing NAT Type"));
+        var uiGeneration = _connectionUiGeneration;
+        var generation = MainController.ConnectionGeneration;
+        var controller = MainController.ServerController;
+        if (!IsCurrentConnection(uiGeneration, generation, controller) || MainController.Socks5Server == null)
+            return;
 
-        // Keep a local reference: after a quick stop/start, the previous test's
-        // finally block must not dispose or clear the new test's token source.
+        var previous = _discoveryNatCts;
         var cts = new CancellationTokenSource();
         _discoveryNatCts = cts;
+        NatTypeStatusLabel.Enabled = false;
+        UpdateNatTypeStatusLabelText(i18N.Translate("Testing NAT Type"));
+        UpdateNatTypeLight();
+
+        bool IsCurrentTest() => ReferenceEquals(_discoveryNatCts, cts) && !cts.IsCancellationRequested &&
+            IsCurrentConnection(uiGeneration, generation, controller);
 
         try
         {
+            if (previous != null)
+                await previous.CancelAsync();
+            if (!IsCurrentTest())
+                return;
             var res = await MainController.DiscoveryNatTypeAsync(cts.Token);
-            if (cts.IsCancellationRequested)
+            if (!IsCurrentTest())
                 return;
 
             if (!string.IsNullOrEmpty(res.PublicEnd))
             {
-                var country = await Utils.Utils.GetCityCodeAsync(res.PublicEnd);
-
+                var country = await Utils.Utils.GetCityCodeAsync(res.PublicEnd).WaitAsync(cts.Token);
+                if (!IsCurrentTest())
+                    return;
                 UpdateNatTypeStatusLabelText(res.Result, country);
-                if (int.TryParse(res.Result, out var natType))
-                    UpdateNatTypeLight(natType);
-                else
-                    UpdateNatTypeLight();
+                UpdateNatTypeLight(int.TryParse(res.Result, out var natType) ? natType : -1);
             }
             else
             {
-                UpdateNatTypeStatusLabelText(res.Result ?? "Error");
-                NatTypeStatusLightLabel.Visible = false;
+                UpdateNatTypeStatusLabelText(i18N.Translate(res.Result ?? "Error"));
+                UpdateNatTypeLight();
             }
         }
         catch (OperationCanceledException) when (cts.IsCancellationRequested)
         {
-            // stopped
+            // stopped, restarted, or superseded
         }
         catch (Exception e)
         {
-            // Never leave the label stuck at "Testing".
             Log.Warning(e, "NAT type test failed");
-            if (!cts.IsCancellationRequested)
+            if (IsCurrentTest())
             {
-                UpdateNatTypeStatusLabelText("Error");
-                NatTypeStatusLightLabel.Visible = false;
+                UpdateNatTypeStatusLabelText(i18N.Translate("Error"));
+                UpdateNatTypeLight();
             }
         }
         finally
         {
             if (ReferenceEquals(_discoveryNatCts, cts))
+            {
                 _discoveryNatCts = null;
-
+                if (IsCurrentConnection(uiGeneration, generation, controller))
+                    NatTypeStatusLabel.Enabled = true;
+            }
             cts.Dispose();
-            NatTypeStatusLabel.Enabled = true;
         }
     }
 
@@ -1334,32 +1502,67 @@ public partial class MainForm : Form
 
     private async Task HttpConnectAsync()
     {
-        HttpStatusLabel.Enabled = false;
+        var uiGeneration = _connectionUiGeneration;
+        var generation = MainController.ConnectionGeneration;
+        var controller = MainController.ServerController;
+        if (!IsCurrentConnection(uiGeneration, generation, controller) || MainController.Socks5Server == null)
+            return;
 
+        var previous = _httpConnectCts;
         var cts = new CancellationTokenSource();
         _httpConnectCts = cts;
+        HttpStatusLabel.Enabled = false;
+        UpdateHttpStatusLabelText(i18N.Translate("Testing"));
+
+        bool IsCurrentTest() => ReferenceEquals(_httpConnectCts, cts) && !cts.IsCancellationRequested &&
+            IsCurrentConnection(uiGeneration, generation, controller);
 
         try
         {
-            var res = await MainController.HttpConnectAsync(cts.Token);
-            if (cts.IsCancellationRequested)
+            if (previous != null)
+                await previous.CancelAsync();
+            if (!IsCurrentTest())
                 return;
-
-            if (res != null)
-                HttpStatusLabel.Text = $"HTTP{i18N.Translate(": ")}{res}ms";
-            else
-                HttpStatusLabel.Text = $"HTTP{i18N.Translate(": ", "Timeout")}";
-
-            HttpStatusLabel.Visible = true;
+            var delay = await MainController.HttpConnectAsync(cts.Token);
+            if (IsCurrentTest())
+                UpdateHttpStatusLabelText(delay is >= 0 ? i18N.TranslateFormat("Available ({0} ms)", delay) : i18N.Translate("Failed"));
+        }
+        catch (OperationCanceledException) when (cts.IsCancellationRequested)
+        {
+            // stopped, restarted, or superseded
+        }
+        catch (OperationCanceledException)
+        {
+            if (IsCurrentTest())
+                UpdateHttpStatusLabelText(i18N.Translate("Timeout"));
+        }
+        catch (TimeoutException)
+        {
+            if (IsCurrentTest())
+                UpdateHttpStatusLabelText(i18N.Translate("Timeout"));
+        }
+        catch (Exception e)
+        {
+            Log.Warning(e, "HTTP connectivity test failed");
+            if (IsCurrentTest())
+                UpdateHttpStatusLabelText(i18N.Translate("Failed"));
         }
         finally
         {
             if (ReferenceEquals(_httpConnectCts, cts))
+            {
                 _httpConnectCts = null;
-
+                if (IsCurrentConnection(uiGeneration, generation, controller))
+                    HttpStatusLabel.Enabled = true;
+            }
             cts.Dispose();
-            HttpStatusLabel.Enabled = true;
         }
+    }
+
+    private void UpdateHttpStatusLabelText(string text)
+    {
+        HttpStatusLabel.Text = $"HTTP{i18N.Translate(": ")}{text}";
+        HttpStatusLabel.Visible = true;
     }
 
     #endregion
@@ -1561,8 +1764,21 @@ public partial class MainForm : Form
 
     private readonly SolidBrush _greenBrush = new(Color.FromArgb(50, 255, 56));
     private int _numberBoxWidth;
-    private int _numberBoxX;
-    private int _numberBoxWrap;
+
+    private void RecordDelaySize()
+    {
+        _numberBoxWidth = new[] { "Untested", "Testing", "Unreachable", "Error", "999 ms" }
+            .Max(text => TextRenderer.MeasureText(i18N.Translate(text), ServerComboBox.Font).Width) + 8;
+    }
+
+    private static string GetDelayText(int delay) => delay switch
+    {
+        -1 => i18N.Translate("Untested"),
+        -3 => i18N.Translate("Testing"),
+        -2 => i18N.Translate("Unreachable"),
+        < 0 => i18N.Translate("Error"),
+        _ => i18N.TranslateFormat("{0} ms", delay)
+    };
 
     private void ComboBox_DrawItem(object sender, DrawItemEventArgs e)
     {
@@ -1585,19 +1801,13 @@ public partial class MainForm : Form
         {
             case Server item:
                 {
-                    // 计算延迟底色
-                    var numBoxBackBrush = item.Delay switch { > 200 => Brushes.Red, > 80 => Brushes.Yellow, >= 0 => _greenBrush, _ => Brushes.Gray };
-
-                    // 绘制延迟底色
-                    e.Graphics.FillRectangle(numBoxBackBrush, _numberBoxX, e.Bounds.Y, _numberBoxWidth, e.Bounds.Height);
-
-                    // 绘制延迟字符串
-                    TextRenderer.DrawText(e.Graphics,
-                        item.Delay.ToString(),
-                        cbx.Font,
-                        new Point(_numberBoxX + _numberBoxWrap, e.Bounds.Y),
-                        Color.Black,
-                        TextFormatFlags.Left);
+                    var delay = item.Delay;
+                    var numBoxBackBrush = delay switch { > 200 => Brushes.Red, > 80 => Brushes.Yellow, >= 0 => _greenBrush, -2 or -4 => Brushes.LightCoral, _ => Brushes.LightGray };
+                    var badgeWidth = Math.Min(_numberBoxWidth, e.Bounds.Width / 3);
+                    var badge = new Rectangle(e.Bounds.Right - badgeWidth, e.Bounds.Y, badgeWidth, e.Bounds.Height);
+                    e.Graphics.FillRectangle(numBoxBackBrush, badge);
+                    TextRenderer.DrawText(e.Graphics, GetDelayText(delay), cbx.Font, badge, Color.Black,
+                        TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter | TextFormatFlags.SingleLine | TextFormatFlags.EndEllipsis);
 
                     break;
                 }

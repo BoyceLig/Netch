@@ -180,9 +180,11 @@ public class Peer4Sbox
 public class Tls4Sbox
 {
     public bool enabled { get; set; }
+    public string? engine { get; set; }
     public string? server_name { get; set; }
     public bool? insecure { get; set; }
     public List<string>? alpn { get; set; }
+    public List<string>? certificate_public_key_sha256 { get; set; }
     public Utls4Sbox? utls { get; set; }
     public Reality4Sbox? reality { get; set; }
     public bool? fragment { get; set; }

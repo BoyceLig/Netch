@@ -24,7 +24,13 @@ public static class DelayTestHelper
             AutoReset = true
         };
 
-        Timer.Elapsed += (_, _) => PerformTestAsync().Forget();
+        Timer.Elapsed += (_, _) =>
+        {
+            // An already queued timer callback may arrive after startup disabled
+            // idle testing. Manual tests still work while the timer is disabled.
+            if (Enabled)
+                PerformTestAsync().Forget();
+        };
     }
 
     public static bool Enabled

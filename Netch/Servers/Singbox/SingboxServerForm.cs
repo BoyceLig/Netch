@@ -17,7 +17,7 @@ public sealed class SingboxServerForm : ServerForm
             EConfigType.MASQUE => new MASQUEServer(),
             _ => throw new ArgumentOutOfRangeException(nameof(typeName), typeName, null)
         };
-        Server = server;
+        server = EditServer(server);
         _typeName = typeName;
 
         CreateTextBox("Username", "Username", s => typeName == EConfigType.MASQUE || s.Length > 0,

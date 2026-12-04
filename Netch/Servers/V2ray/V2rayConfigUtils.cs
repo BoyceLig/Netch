@@ -2,6 +2,8 @@
 using Netch.Manager;
 using Netch.Models;
 using Netch.Utils;
+using System.Text.Json;
+using System.Text.Json.Nodes;
 
 #pragma warning disable VSTHRD200
 
@@ -9,8 +11,10 @@ namespace Netch.Servers;
 
 public static class V2rayConfigUtils
 {
-    public static async Task<V2rayConfig> GenerateClientConfigAsync(Server server)
+    public static async Task<JsonObject> GenerateClientConfigAsync(Server server)
     {
+        CoreCapabilities.Validate(server, ECoreType.Xray);
+        XrayAdvancedConfig.GetNetwork(server);
         var v2rayConfig = new V2rayConfig();
         v2rayConfig.log = new Log4Ray
         {
@@ -44,7 +48,8 @@ public static class V2rayConfigUtils
         v2rayConfig.outbounds = [await GenerateOutbound(server)];
 
 
-        return v2rayConfig;
+        var config = JsonSerializer.SerializeToNode(v2rayConfig, Global.NewCustomJsonSerializerOptions())!.AsObject();
+        return XrayAdvancedConfig.ApplyAndValidate(server, config);
     }
 
     private static async Task<Outbounds4Ray> GenerateOutbound(Server server)
@@ -92,26 +97,12 @@ public static class V2rayConfigUtils
             case VLESSServer vless:
                 {
                     outbound.protocol = "vless";
-                    outbound.settings.vnext = [
-
-                        new VnextItem4Ray
-                        {
-                            address = ipAddress,
-                            port = server.Port,
-                            users =[
-                                new UsersItem4Ray
-                                {
-                                    id = vless.Password,
-                                    encryption = vless.ProtoExtra.VlessEncryption
-                                }
-                            ]
-                        }
-                    ];
-
+                    outbound.settings.address = ipAddress;
+                    outbound.settings.port = server.Port;
+                    outbound.settings.id = vless.Password;
+                    outbound.settings.encryption = vless.ProtoExtra.VlessEncryption;
                     if (!string.IsNullOrWhiteSpace(vless.ProtoExtra.Flow))
-                    {
-                        outbound.settings.vnext[0].users[0].flow = vless.ProtoExtra.Flow;
-                    }
+                        outbound.settings.flow = vless.ProtoExtra.Flow;
 
                     GenOutboundMux(outbound, false, muxEnabled);
                     break;
@@ -119,10 +110,6 @@ public static class V2rayConfigUtils
             case VMessServer vmess:
                 {
                     outbound.protocol = "vmess";
-                    if (vmess.ProtoExtra.VmessSecurity == "auto" && vmess.StreamSecurity != "none" && !Global.Settings.V2RayConfig.CoreBasicItem.DefAllowInsecure)
-                    {
-                        vmess.ProtoExtra.VmessSecurity = "zero";
-                    }
                     outbound.settings.vnext = [
                         new VnextItem4Ray
                         {
@@ -183,19 +170,20 @@ public static class V2rayConfigUtils
                 break;
             case WireGuardServer wg:
                 outbound.protocol = "wireguard";
-                var address = wg.Address;
+                var address = ipAddress;
                 if (Utils.Utils.IsIpv6(address))
                 {
                     address = $"[{address}]";
                 }
                 outbound.settings.address = Utils.Utils.String2List(wg.ProtoExtra.WgInterfaceAddress);
                 outbound.settings.secretKey = wg.Password;
-                outbound.settings.reserved = Utils.Utils.String2List(wg.ProtoExtra.WgReserved)?.Select(int.Parse).ToList();
+                outbound.settings.reserved = XrayAdvancedConfig.ParseWireGuardReserved(wg.ProtoExtra.WgReserved);
                 outbound.settings.mtu = wg.ProtoExtra.WgMtu > 0 ? wg.ProtoExtra.WgMtu : Constants.TunMtus.First();
                 outbound.settings.peers = [
                     new WireguardPeer4Ray
                     {
-                        publicKey = wg.PublicKey,
+                        publicKey = string.IsNullOrWhiteSpace(wg.ProtoExtra.WgPublicKey) ? wg.PublicKey : wg.ProtoExtra.WgPublicKey,
+                        preSharedKey = string.IsNullOrWhiteSpace(wg.ProtoExtra.WgPresharedKey) ? null : wg.ProtoExtra.WgPresharedKey,
                         endpoint = address + ":" + server.Port.ToString()
                     }
                 ];
@@ -221,17 +209,8 @@ public static class V2rayConfigUtils
     private static StreamSettings4Ray GenBoundStreamSettings(Server server, Outbounds4Ray outbound)
     {
         var streamSettings = new StreamSettings4Ray();
-        try
         {
-            var network = server.GetNetwork();
-            if (server.ConfigType == EConfigType.Hysteria2)
-            {
-                network = "hysteria";
-            }
-            else if (server.ConfigType == EConfigType.MASQUE)
-            {
-                network = "masque";
-            }
+            var network = XrayAdvancedConfig.GetNetwork(server);
             streamSettings.network = network;
             var host = server.RequestHost.TrimEx();
             var path = server.Path.TrimEx();
@@ -258,8 +237,7 @@ public static class V2rayConfigUtils
                 {
                     alpn = server.GetAlpn(),
                     fingerprint = server.Fingerprint.IsNullOrEmpty() ? Global.Settings.V2RayConfig.CoreBasicItem.DefFingerprint : server.Fingerprint,
-                    echConfigList = server.EchConfigList,
-                    echForceQuery = server.EchForceQuery
+                    echConfigList = server.EchConfigList
                 };
                 if (!string.IsNullOrWhiteSpace(sni))
                 {
@@ -270,6 +248,8 @@ public static class V2rayConfigUtils
                     tlsSettings.serverName = Utils.Utils.String2List(host)?.First();
                 }
                 var certs = CertPemManager.ParsePemChain(server.Cert);
+                if (!string.IsNullOrWhiteSpace(server.Cert) && certs.Count == 0)
+                    throw new MessageException("Xray TLS: Cert must contain a valid PEM certificate chain.");
                 if (certs.Count > 0)
                 {
                     var certsettings = new List<CertificateSettings4Ray>();
@@ -328,37 +308,24 @@ public static class V2rayConfigUtils
                     kcpSettings.uplinkCapacity = Global.Settings.V2RayConfig.KcpItem.UplinkCapacity;
                     kcpSettings.downlinkCapacity = Global.Settings.V2RayConfig.KcpItem.DownlinkCapacity;
 
-                    kcpSettings.congestion = Global.Settings.V2RayConfig.KcpItem.Congestion;
-                    kcpSettings.readBufferSize = Global.Settings.V2RayConfig.KcpItem.ReadBufferSize;
-                    kcpSettings.writeBufferSize = Global.Settings.V2RayConfig.KcpItem.WriteBufferSize;
-                    streamSettings.finalmask ??= new();
-                    if (Constants.KcpHeaderMaskMap.TryGetValue(server.HeaderType, out var header))
+                    streamSettings.finalmask = new FinalMask4Ray { udp = [] };
+                    if (!string.IsNullOrWhiteSpace(server.HeaderType) && server.HeaderType != "none")
                     {
-                        streamSettings.finalmask.udp =
-                        [
-                            new Mask4Ray
+                        streamSettings.finalmask.udp.Add(new Mask4Ray
+                        {
+                            type = "mkcp-legacy",
+                            settings = new MaskSettings4Ray
                             {
-                                type = header,
-                                settings = server.HeaderType == "dns" && !host.IsNullOrEmpty() ? new MaskSettings4Ray { domain = host } : null
+                                header = server.HeaderType == "wechat-video" ? "wechat" : server.HeaderType,
+                                value = server.HeaderType == "dns" ? host : null
                             }
-                        ];
-                    }
-                    streamSettings.finalmask.udp ??= [];
-                    if (path.IsNullOrEmpty())
-                    {
-                        streamSettings.finalmask.udp.Add(new Mask4Ray
-                        {
-                            type = "mkcp-original"
                         });
                     }
-                    else
+                    streamSettings.finalmask.udp.Add(new Mask4Ray
                     {
-                        streamSettings.finalmask.udp.Add(new Mask4Ray
-                        {
-                            type = "mkcp-aes128gcm",
-                            settings = new MaskSettings4Ray { password = path }
-                        });
-                    }
+                        type = "mkcp-legacy",
+                        settings = new MaskSettings4Ray { value = string.IsNullOrEmpty(path) ? null : path }
+                    });
                     streamSettings.kcpSettings = kcpSettings;
                     break;
                 //ws
@@ -415,49 +382,22 @@ public static class V2rayConfigUtils
                     }
                     if (!string.IsNullOrWhiteSpace(server.Extra))
                     {
-                        xhttpSettings.extra = JsonUtils.ParseJson(server.Extra);
+                        xhttpSettings.extra = CoreProfileOptions.ParseObject(server.Extra, "Xray XHTTP Extra");
                     }
 
                     streamSettings.xhttpSettings = xhttpSettings;
                     GenOutboundMux(outbound);
 
                     break;
-                //h2
-                case nameof(ETransport.h2):
-                    HttpSettings4Ray httpSettings = new();
-
-                    if (host.IsNotEmpty())
+                case "xdrive":
+                    // XDRIVE requires Mux.Cool even when the ordinary VLESS mux preference is off.
+                    outbound.mux = new Mux4Ray
                     {
-                        httpSettings.host = Utils.Utils.String2List(host);
-                    }
-                    httpSettings.path = path;
-
-                    streamSettings.httpSettings = httpSettings;
-
-                    break;
-                //quic
-                case nameof(ETransport.quic):
-                    QuicSettings4Ray quicsettings = new()
-                    {
-                        security = host,
-                        key = path,
-                        header = new Header4Ray
-                        {
-                            type = server.HeaderType
-                        }
+                        enabled = true,
+                        concurrency = Global.Settings.V2RayConfig.Mux4RayItem.Concurrency ?? 8,
+                        xudpConcurrency = Global.Settings.V2RayConfig.Mux4RayItem.XudpConcurrency ?? 16,
+                        xudpProxyUDP443 = Global.Settings.V2RayConfig.Mux4RayItem.XudpProxyUDP443 ?? "reject"
                     };
-                    streamSettings.quicSettings = quicsettings;
-                    if (server.StreamSecurity == Constants.StreamSecurity)
-                    {
-                        if (!string.IsNullOrWhiteSpace(sni))
-                        {
-                            streamSettings.tlsSettings.serverName = sni;
-                        }
-                        else
-                        {
-                            streamSettings.tlsSettings.serverName = server.Address;
-                        }
-                    }
                     break;
 
                 case nameof(ETransport.grpc):
@@ -482,41 +422,58 @@ public static class V2rayConfigUtils
                         : Global.Settings.HysteriaItem.UpMbps;
                     int? downMbps = protocolExtra?.DownMbps is { } sd and >= 0
                         ? sd
-                        : Global.Settings.HysteriaItem.UpMbps;
+                        : Global.Settings.HysteriaItem.DownMbps;
                     var hopInterval = !protocolExtra.HopInterval.IsNullOrEmpty()
                         ? protocolExtra.HopInterval
                         : (Global.Settings.HysteriaItem.HopInterval >= 5
                             ? Global.Settings.HysteriaItem.HopInterval
                             : Constants.Hysteria2DefaultHopInt).ToString();
-                    HysteriaUdpHop4Ray? udpHop = null;
-                    if (!ports.IsNullOrEmpty() &&
-                        (ports.Contains(':') || ports.Contains('-') || ports.Contains(',')))
-                    {
-                        udpHop = new HysteriaUdpHop4Ray
-                        {
-                            ports = ports.Replace(':', '-'),
-                            interval = hopInterval,
-                        };
-                    }
                     streamSettings.hysteriaSettings = new()
                     {
                         version = 2,
-                        auth = server.Password,
-                        up = upMbps > 0 ? $"{upMbps}mbps" : null,
-                        down = downMbps > 0 ? $"{downMbps}mbps" : null,
-                        udphop = udpHop,
+                        auth = server.Password
                     };
-                    if (!protocolExtra.SalamanderPass.IsNullOrEmpty())
+                    streamSettings.finalmask = new FinalMask4Ray
                     {
-                        streamSettings.finalmask ??= new();
-                        streamSettings.finalmask.udp =
-                        [
-                            new Mask4Ray
+                        quicParams = new QuicParams4Ray
+                        {
+                            brutalUp = upMbps > 0 ? $"{upMbps}mbps" : null,
+                            brutalDown = downMbps > 0 ? $"{downMbps}mbps" : null
+                        },
+                        udp = []
+                    };
+                    if (!protocolExtra.SalamanderPass.IsNullOrEmpty() || protocolExtra.Obfs == "gecko")
+                    {
+                        streamSettings.finalmask.udp.Add(new Mask4Ray
+                        {
+                            type = "salamander",
+                            settings = new MaskSettings4Ray
                             {
-                                type = "salamander",
-                                settings = new MaskSettings4Ray { password = protocolExtra.SalamanderPass.TrimEx(), }
+                                password = protocolExtra.SalamanderPass.TrimEx(),
+                                packetSize = XrayAdvancedConfig.GeckoPacketSize(protocolExtra)
                             }
-                        ];
+                        });
+                    }
+                    if (!string.IsNullOrWhiteSpace(protocolExtra.Hy2RealmUrl))
+                    {
+                        streamSettings.finalmask.udp.Add(new Mask4Ray
+                        {
+                            type = "realm",
+                            settings = new MaskSettings4Ray { url = protocolExtra.Hy2RealmUrl }
+                        });
+                    }
+                    if (!ports.IsNullOrEmpty() && (ports.Contains(':') || ports.Contains('-') || ports.Contains(',')))
+                    {
+                        streamSettings.finalmask.udp.Add(new Mask4Ray
+                        {
+                            type = "udphop",
+                            settings = new MaskSettings4Ray
+                            {
+                                mode = "intervalremote",
+                                remotePorts = ports.Replace(':', '-'),
+                                interval = XrayAdvancedConfig.HopInterval(hopInterval)
+                            }
+                        });
                     }
                     break;
 
@@ -576,10 +533,6 @@ public static class V2rayConfigUtils
                     break;
             }
         }
-        catch (Exception ex)
-        {
-            Log.Error(ex.ToString());
-        }
 
         return streamSettings;
     }
@@ -610,7 +563,6 @@ public static class V2rayConfigUtils
 
     private static void GenOutboundMux(Outbounds4Ray outbound, bool enabledTCP = false, bool enabledUDP = false)
     {
-        try
         {
             outbound.mux = new Mux4Ray();
             outbound.mux.enabled = false;
@@ -627,10 +579,6 @@ public static class V2rayConfigUtils
                 outbound.mux.xudpConcurrency = Global.Settings.V2RayConfig.Mux4RayItem.XudpConcurrency;
                 outbound.mux.xudpProxyUDP443 = Global.Settings.V2RayConfig.Mux4RayItem.XudpProxyUDP443;
             }
-        }
-        catch (Exception ex)
-        {
-            Log.Error(ex.ToString());
         }
     }
 }

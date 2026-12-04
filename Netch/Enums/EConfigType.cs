@@ -14,4 +14,8 @@ public enum EConfigType
     TUIC,
     Naive,
     MASQUE,
+    Snell,
+    OpenVPN,
+    OpenConnect,
+    ShadowsocksR,
 }

@@ -14,6 +14,9 @@ public class SocksServer : Server
 
     public string? RemoteHostname { get; set; }
 
+    [System.Text.Json.Serialization.JsonIgnore]
+    public IReadOnlyList<string>? RemoteHosts { get; set; }
+
     public SocksServer()
     {
     }

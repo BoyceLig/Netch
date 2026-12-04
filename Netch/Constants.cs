@@ -67,18 +67,14 @@ public static class Constants
     /// <summary>
     ///     V2Ray 传输协议
     /// </summary>
+    // The union also retains old/imported networks for share compatibility. Editors use CoreCapabilities.
     public static readonly List<string> Networks =
     [
-        "tcp",
-        "kcp",
-        "ws",
-        "httpupgrade",
-        "xhttp",
-        "h2",
-        "quic",
-        "grpc",
-        "hysteria"
+        "tcp", "raw", "kcp", "mkcp", "ws", "websocket", "httpupgrade", "xhttp", "splithttp", "xdrive",
+        "h2", "h3", "http", "quic", "grpc", "hysteria", "masque"
     ];
+
+    public static readonly string[] XrayNetworks = ["tcp", "kcp", "ws", "httpupgrade", "xhttp", "grpc", "xdrive"];
 
     /// <summary>
     ///     TLS 安全类型
@@ -200,6 +196,44 @@ public static class Constants
         "xchacha20"
     ];
 
+    // Mihomo 1.19.34: transport/shadowsocks/core/cipher.go streamList, plus the SSR none alias.
+    // AEAD and 2022 ciphers cannot be used by the SSR adapter.
+    public static readonly List<string> SsrSecuritiesInMihomo =
+    [
+        "none",
+        "rc4-md5",
+        "aes-128-ctr",
+        "aes-192-ctr",
+        "aes-256-ctr",
+        "aes-128-cfb",
+        "aes-192-cfb",
+        "aes-256-cfb",
+        "chacha20",
+        "chacha20-ietf",
+        "xchacha20"
+    ];
+
+    // Mihomo 1.19.34: transport/ssr/protocol and transport/ssr/obfs registrations are case-sensitive.
+    public static readonly List<string> SsrProtocols =
+    [
+        "origin",
+        "auth_sha1_v4",
+        "auth_aes128_md5",
+        "auth_aes128_sha1",
+        "auth_chain_a",
+        "auth_chain_b"
+    ];
+
+    public static readonly List<string> SsrObfs =
+    [
+        "plain",
+        "http_simple",
+        "http_post",
+        "random_head",
+        "tls1.2_ticket_auth",
+        "tls1.2_ticket_fastauth"
+    ];
+
     /// <summary>
     ///     V2Ray 伪装类型
     /// </summary>
@@ -285,6 +319,7 @@ public static class Constants
     {
         { EConfigType.VMess, "vmess://" },
         { EConfigType.Shadowsocks, "ss://" },
+        { EConfigType.ShadowsocksR, "ssr://" },
         { EConfigType.SOCKS, "socks://" },
         { EConfigType.VLESS, "vless://" },
         { EConfigType.Trojan, "trojan://" },
@@ -294,12 +329,17 @@ public static class Constants
         { EConfigType.Anytls, "anytls://" },
         { EConfigType.Naive, "naive+https://" },
         { EConfigType.MASQUE, "masque://" },
+        { EConfigType.HTTP, "http://" },
+        { EConfigType.Snell, "snell://" },
+        { EConfigType.OpenVPN, "Netch://" },
+        { EConfigType.OpenConnect, "Netch://" },
     };
 
     public static readonly Dictionary<EConfigType, string> ProtocolTypes = new()
     {
         { EConfigType.VMess, "vmess" },
         { EConfigType.Shadowsocks, "ss" },
+        { EConfigType.ShadowsocksR, "ssr" },
         { EConfigType.SOCKS, "socks" },
         { EConfigType.HTTP, "http" },
         { EConfigType.VLESS, "vless" },
@@ -309,7 +349,10 @@ public static class Constants
         { EConfigType.WireGuard, "wireguard" },
         { EConfigType.Anytls, "anytls" },
         { EConfigType.Naive, "naive" },
-        { EConfigType.MASQUE, "masque" }
+        { EConfigType.MASQUE, "masque" },
+        { EConfigType.Snell, "snell" },
+        { EConfigType.OpenVPN, "openvpn-client" },
+        { EConfigType.OpenConnect, "openconnect" }
     };
 
     public static readonly List<string> TuicCongestionControls =

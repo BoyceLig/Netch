@@ -1,7 +1,10 @@
 ﻿using System.Text;
 using System.Text.Json;
-using Netch.JsonConverter;
+using System.Text.Json.Nodes;
+using System.Text.Json.Serialization;
+using Netch.Enums;
 using Netch.Models;
+using Netch.Servers;
 
 namespace Netch.Utils;
 
@@ -9,7 +12,15 @@ public static class ShareLink
 {
     public static string GetShareLink(Server server)
     {
+        if (server.Core != ECoreType.Auto || HasCoreOptions(server.XrayOptions) || HasCoreOptions(server.SingboxOptions))
+            return GetNetchLink(server);
+
         return ServerHelper.GetUtilByTypeName(server.ConfigType.ToString()).GetShareLink(server);
+    }
+
+    private static bool HasCoreOptions(CoreProfileOptions? options)
+    {
+        return options != null && JsonSerializer.SerializeToElement(options, Global.NewCustomJsonSerializerOptions()).EnumerateObject().Any();
     }
 
     public static List<Server> ParseText(string text)
@@ -91,7 +102,7 @@ public static class ShareLink
     private static List<Server> ParseUri(string text, string scheme)
     {
         List<Server> list;
-        if (text.StartsWith("Netch://"))
+        if (scheme.Equals("Netch", StringComparison.OrdinalIgnoreCase))
         {
             var server = ParseNetchUri(text);
             list = server is null ? [] : [server];
@@ -101,7 +112,7 @@ public static class ShareLink
             var util = text.StartsWith("tg://socks?") || text.StartsWith("https://t.me/socks?")
                 ? ServerHelper.GetUtilByTypeName("SOCKS")
                 : ServerHelper.GetUtilByUriScheme(scheme);
-            list = util?.ParseUri(text)?.Where(node => node is not null).ToList() ?? [];
+            list = util?.ParseUri(text)?.Where(node => node is not null && HasLegacyConnection(node)).ToList() ?? [];
         }
 
         foreach (var node in list.Where(node => !node.Remarks.IsNullOrWhiteSpace()))
@@ -119,30 +130,218 @@ public static class ShareLink
         return text.Substring(0, endIndex);
     }
 
+    private static bool HasLegacyConnection(Server server)
+    {
+        return !string.IsNullOrWhiteSpace(server.Address) && server.Port is > 0 and <= ushort.MaxValue;
+    }
+
     private static Server ParseNetchUri(string text)
     {
-        text = URLSafeBase64Decode(text.Substring(8));
-
-        var NetchLink = JsonSerializer.Deserialize<JsonElement>(text);
-
-        if (string.IsNullOrEmpty(NetchLink.GetProperty("Hostname").GetString()))
+        using var document = JsonDocument.Parse(URLSafeBase64Decode(text[8..]));
+        var root = document.RootElement;
+        if (root.ValueKind != JsonValueKind.Object)
             throw new FormatException();
 
-        if (!ushort.TryParse(NetchLink.GetProperty("Port").GetString(), out _))
+        var address = GetStringProperty(root, nameof(Server.Address));
+        if (string.IsNullOrWhiteSpace(address))
+            address = GetStringProperty(root, "Hostname");
+        var hasPort = TryGetProperty(root, nameof(Server.Port), out var portValue);
+        var port = hasPort ? ParsePort(portValue) : 0;
+        var configType = TryGetProperty(root, nameof(Server.ConfigType), out var modernConfigType)
+            ? modernConfigType
+            : TryGetProperty(root, "Type", out var legacyConfigType) ? legacyConfigType : default;
+        if (configType.ValueKind == JsonValueKind.Undefined)
             throw new FormatException();
 
-        return JsonSerializer.Deserialize<Server>(text,
-            new JsonSerializerOptions
+        var typeName = configType.ValueKind switch
+        {
+            JsonValueKind.String => configType.GetString(),
+            JsonValueKind.Number when configType.TryGetInt32(out var value) => Enum.GetName(typeof(EConfigType), value),
+            _ => null
+        };
+        if (string.IsNullOrWhiteSpace(typeName))
+            throw new FormatException();
+        if (typeName.Equals("SSR", StringComparison.OrdinalIgnoreCase))
+            typeName = nameof(EConfigType.ShadowsocksR);
+
+        var options = Global.NewCustomJsonSerializerOptions();
+        if (typeName.Equals(nameof(EConfigType.ShadowsocksR), StringComparison.OrdinalIgnoreCase))
+            options.PropertyNameCaseInsensitive = true;
+        options.NumberHandling = JsonNumberHandling.AllowReadingFromString;
+        options.Converters.Add(new JsonStringEnumConverter());
+        var server = root.Deserialize(ServerHelper.GetTypeByTypeName(typeName), options) as Server
+            ?? throw new FormatException();
+        server.Address = address ?? string.Empty;
+        server.Port = port;
+        if (!TryGetProperty(root, nameof(Server.Remarks), out _) && GetStringProperty(root, "Remark") is { } legacyRemark)
+            server.Remarks = legacyRemark;
+        server.ProtoExtra ??= new ProtocolExtraItem();
+        server.XrayOptions ??= new CoreProfileOptions();
+        server.SingboxOptions ??= new CoreProfileOptions();
+        if (server.ConfigType == EConfigType.WireGuard)
+        {
+            MigrateLegacyWireGuardProperties(root, server);
+            WireGuardUtil.MigrateLegacyPublicKey(server);
+        }
+
+        if (!HasLegacyConnection(server) && !HasNativeConnection(server))
+            throw new FormatException();
+        return server;
+    }
+
+    private static bool TryGetProperty(JsonElement element, string name, out JsonElement value)
+    {
+        if (element.ValueKind == JsonValueKind.Object)
+        {
+            foreach (var property in element.EnumerateObject())
+                if (property.Name.Equals(name, StringComparison.OrdinalIgnoreCase))
+                {
+                    value = property.Value;
+                    return true;
+                }
+        }
+
+        value = default;
+        return false;
+    }
+
+    private static string? GetStringProperty(JsonElement element, string name)
+    {
+        return TryGetProperty(element, name, out var value) && value.ValueKind == JsonValueKind.String
+            ? value.GetString()
+            : null;
+    }
+
+    private static string? GetStringProperty(JsonObject? element, string name)
+    {
+        if (element == null)
+            return null;
+
+        foreach (var property in element)
+            if (property.Key.Equals(name, StringComparison.OrdinalIgnoreCase))
+                return property.Value is JsonValue value && value.TryGetValue<string>(out var text) ? text : null;
+
+        return null;
+    }
+
+    private static int ParsePort(JsonElement value)
+    {
+        return value.ValueKind switch
+        {
+            JsonValueKind.Number when value.TryGetInt32(out var numericPort) && numericPort is > 0 and <= ushort.MaxValue => numericPort,
+            JsonValueKind.String when ushort.TryParse(value.GetString(), out var legacyPort) && legacyPort > 0 => legacyPort,
+            _ => 0
+        };
+    }
+
+    private static void MigrateLegacyWireGuardProperties(JsonElement root, Server server)
+    {
+        var extra = server.ProtoExtra;
+        if (string.IsNullOrWhiteSpace(server.Password))
+            server.Password = GetStringProperty(root, "PrivateKey") ?? server.Password;
+        if (string.IsNullOrWhiteSpace(extra.WgPublicKey))
+            extra.WgPublicKey = GetStringProperty(root, "PublicKey") ?? GetStringProperty(root, "PeerPublicKey") ?? extra.WgPublicKey;
+        if (string.IsNullOrWhiteSpace(extra.WgPresharedKey))
+            extra.WgPresharedKey = GetStringProperty(root, "PreSharedKey") ?? extra.WgPresharedKey;
+        if (string.IsNullOrWhiteSpace(extra.WgInterfaceAddress))
+            extra.WgInterfaceAddress = GetStringProperty(root, "LocalAddresses") ?? extra.WgInterfaceAddress;
+        if (extra.WgMtu is null && TryGetProperty(root, "MTU", out var mtuValue))
+        {
+            if (mtuValue.ValueKind == JsonValueKind.Number && mtuValue.TryGetInt32(out var mtu))
+                extra.WgMtu = mtu;
+            else if (mtuValue.ValueKind == JsonValueKind.String && int.TryParse(mtuValue.GetString(), out mtu))
+                extra.WgMtu = mtu;
+        }
+    }
+
+    private static bool HasNativeConnection(Server server)
+    {
+        var core = CoreCapabilities.Resolve(server);
+        if (CoreCapabilities.IsEndpoint(server, core))
+        {
+            var endpoint = SingboxConfigUtils.BuildEndpoint(server, server.SingboxOptions);
+            SingboxAdvancedConfig.ValidateEndpoint(endpoint, server.ConfigType);
+            return server.ConfigType switch
             {
-                Converters = { new ServerConverterWithTypeDiscriminator() }
-            })!;
+                EConfigType.OpenConnect => CoreConnectionTargets.GetHost(GetStringProperty(endpoint, "server")) is not null,
+                EConfigType.OpenVPN => HasOpenVpnEndpointServer(endpoint),
+                EConfigType.WireGuard => HasWireGuardEndpointPeer(endpoint),
+                _ => false
+            };
+        }
+
+        return server.ConfigType == EConfigType.WireGuard && core == ECoreType.Xray && HasXrayWireGuardPeer(server);
+    }
+
+    private static bool HasOpenVpnEndpointServer(JsonObject endpoint)
+    {
+        if (CoreConnectionTargets.GetHost(GetStringProperty(endpoint, "server")) is not null)
+            return true;
+        if (endpoint["servers"] is not JsonArray servers)
+            return false;
+
+        return servers.Any(server => server switch
+        {
+            JsonObject serverObject => CoreConnectionTargets.GetHost(GetStringProperty(serverObject, "server")) is not null &&
+                                       (!serverObject.ContainsKey("server_port") || TryGetPort(serverObject["server_port"], out _)),
+            JsonValue value when value.TryGetValue<string>(out var address) => CoreConnectionTargets.GetHost(address) is not null,
+            _ => false
+        });
+    }
+
+    private static bool HasWireGuardEndpointPeer(JsonObject endpoint)
+    {
+        if (endpoint["peers"] is not JsonArray peers)
+            return false;
+
+        foreach (var peer in peers.OfType<JsonObject>())
+        {
+            if (CoreConnectionTargets.GetHost(GetStringProperty(peer, "address")) is not null &&
+                TryGetPort(peer["port"], out _))
+                return true;
+        }
+        return false;
+    }
+
+    private static bool HasXrayWireGuardPeer(Server server)
+    {
+        var settings = server.XrayOptions.Outbound?["settings"] as JsonObject;
+        if (string.IsNullOrWhiteSpace(GetStringProperty(settings, "secretKey")) ||
+            settings?["address"] is not JsonArray { Count: > 0 } addresses ||
+            !addresses.Any(address => address is JsonValue value && value.TryGetValue<string>(out var text) && !string.IsNullOrWhiteSpace(text)) ||
+            settings["peers"] is not JsonArray peers)
+            return false;
+
+        return peers.OfType<JsonObject>().Any(peer =>
+            !string.IsNullOrWhiteSpace(GetStringProperty(peer, "publicKey")) &&
+            IsValidEndpoint(GetStringProperty(peer, "endpoint")));
+    }
+
+    private static bool IsValidEndpoint(string? value)
+    {
+        if (string.IsNullOrWhiteSpace(value) ||
+            !Uri.TryCreate($"tcp://{value}", UriKind.Absolute, out var uri))
+            return false;
+
+        return !string.IsNullOrWhiteSpace(uri.Host) && uri.Port is > 0 and <= ushort.MaxValue;
+    }
+
+    private static bool TryGetPort(JsonNode? value, out int port)
+    {
+        if (value is JsonValue scalar &&
+            (scalar.TryGetValue<int>(out port) || scalar.TryGetValue<string>(out var text) && int.TryParse(text, out port)) &&
+            port is > 0 and <= ushort.MaxValue)
+            return true;
+
+        port = 0;
+        return false;
     }
 
     public static string GetNetchLink(Server s)
     {
         var jsonSerializerOptions = Global.NewCustomJsonSerializerOptions();
         jsonSerializerOptions.WriteIndented = false;
-        return "Netch://" + URLSafeBase64Encode(JsonSerializer.Serialize(s, jsonSerializerOptions));
+        return "Netch://" + URLSafeBase64Encode(JsonSerializer.Serialize(s, s.GetType(), jsonSerializerOptions));
     }
 
     #region Utils

@@ -10,5 +10,11 @@ public enum ETransport
     h2,
     http,
     quic,
-    grpc
+    grpc,
+    xdrive,
+    raw,
+    mkcp,
+    websocket,
+    splithttp,
+    h3
 }

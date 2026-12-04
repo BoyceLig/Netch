@@ -178,7 +178,7 @@ namespace Netch.Forms
             TabControl.Controls.Add(SingboxTabPage);
             TabControl.Controls.Add(OtherTabPage);
             TabControl.Controls.Add(AioDNSTabPage);
-            TabControl.Dock = DockStyle.Top;
+            TabControl.Dock = DockStyle.Fill;
             TabControl.Location = new Point(3, 3);
             TabControl.Name = "TabControl";
             TabControl.SelectedIndex = 0;
@@ -1373,8 +1373,8 @@ namespace Netch.Forms
             tableLayoutPanel1.Location = new Point(0, 0);
             tableLayoutPanel1.Name = "tableLayoutPanel1";
             tableLayoutPanel1.RowCount = 2;
-            tableLayoutPanel1.RowStyles.Add(new RowStyle());
-            tableLayoutPanel1.RowStyles.Add(new RowStyle(SizeType.Absolute, 23F));
+            tableLayoutPanel1.RowStyles.Add(new RowStyle(SizeType.Percent, 100F));
+            tableLayoutPanel1.RowStyles.Add(new RowStyle(SizeType.Absolute, 44F));
             tableLayoutPanel1.Size = new Size(576, 358);
             tableLayoutPanel1.TabIndex = 10;
             // 
@@ -1383,10 +1383,11 @@ namespace Netch.Forms
             AutoScaleDimensions = new SizeF(96F, 96F);
             AutoScaleMode = AutoScaleMode.Dpi;
             AutoSizeMode = AutoSizeMode.GrowAndShrink;
-            ClientSize = new Size(576, 358);
+            ClientSize = new Size(900, 680);
+            MinimumSize = new Size(740, 570);
             Controls.Add(tableLayoutPanel1);
-            FormBorderStyle = FormBorderStyle.FixedSingle;
-            MaximizeBox = false;
+            FormBorderStyle = FormBorderStyle.Sizable;
+            MaximizeBox = true;
             Name = "SettingForm";
             StartPosition = FormStartPosition.CenterParent;
             Text = "Settings";

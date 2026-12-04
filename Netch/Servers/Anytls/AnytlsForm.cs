@@ -9,7 +9,7 @@ internal class AnytlsForm : ServerForm
     public AnytlsForm(AnytlsServer? server = default)
     {
         server ??= new AnytlsServer();
-        Server = server;
+        server = EditServer(server);
 
         CreateTextBox("Password", "Password", s => true, s => server.Password = s, server.Password);
 

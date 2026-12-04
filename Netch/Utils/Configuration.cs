@@ -1,4 +1,6 @@
-﻿using System.Text.Json;
+﻿using System.ComponentModel;
+using System.Runtime.InteropServices;
+using System.Text.Json;
 using System.Text.Json.Serialization;
 using Microsoft.VisualStudio.Threading;
 using Netch.JsonConverter;
@@ -24,6 +26,32 @@ public static class Configuration
     private static readonly AsyncReaderWriterLock _lock = new(null);
 
     private static readonly JsonSerializerOptions JsonSerializerOptions = Global.NewCustomJsonSerializerOptions();
+
+    [DllImport("kernel32.dll", EntryPoint = "MoveFileExW", CharSet = CharSet.Unicode, SetLastError = true)]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static extern bool MoveFileReplacing(string source, string destination, uint flags);
+
+    private static void MoveFileReplacingWithRetry(string source, string destination)
+    {
+        const uint replaceExisting = 0x1;
+        const int accessDenied = 5;
+        const int sharingViolation = 32;
+        const int attempts = 100;
+
+        for (var attempt = 0; attempt < attempts; attempt++)
+        {
+            if (MoveFileReplacing(source, destination, replaceExisting))
+                return;
+
+            var error = Marshal.GetLastWin32Error();
+            if (error is not accessDenied and not sharingViolation)
+                throw new Win32Exception(error);
+
+            Thread.Sleep(10);
+        }
+
+        throw new Win32Exception(Marshal.GetLastWin32Error());
+    }
 
     static Configuration()
     {
@@ -144,20 +172,7 @@ public static class Configuration
         try
         {
             await using var _ = await _lock.WriteLockAsync();
-            Log.Verbose("Save Configuration");
-
-            if (!Directory.Exists(DataDirectoryFullName))
-                Directory.CreateDirectory(DataDirectoryFullName);
-
-            var tempFile = Path.Combine(DataDirectoryFullName, FileFullName + ".tmp");
-            await using (var fileStream = new FileStream(tempFile, FileMode.Create, FileAccess.Write, FileShare.None, 4096, true))
-            {
-                await JsonSerializer.SerializeAsync(fileStream, Global.Settings, JsonSerializerOptions);
-            }
-
-            await EnsureConfigFileExistsAsync();
-
-            File.Replace(tempFile, FileFullName, BackupFileFullName);
+            await SaveCoreAsync(Global.Settings);
         }
         catch (Exception e)
         {
@@ -165,11 +180,63 @@ public static class Configuration
         }
     }
 
-    private static async ValueTask EnsureConfigFileExistsAsync()
+    public static async Task<bool> SavePreferencesAsync(Setting preferences)
     {
-        if (!File.Exists(FileFullName))
+        if (_lock.IsWriteLockHeld)
+            return false;
+        try
         {
-            await using var fs = new FileStream(FileFullName, FileMode.Create, FileAccess.ReadWrite, FileShare.None, 4096, true);
+            await using var _ = await _lock.WriteLockAsync();
+            var settings = Global.Settings.WithPreferencesFrom(preferences);
+            await SaveCoreAsync(settings);
+            Global.Settings = settings;
+            return true;
+        }
+        catch (Exception e)
+        {
+            Log.Error("Save preferences failed ({ExceptionType})", e.GetType().Name);
+            return false;
+        }
+    }
+
+    private static async Task SaveCoreAsync(Setting settings)
+    {
+        Log.Verbose("Save Configuration");
+        Directory.CreateDirectory(DataDirectoryFullName);
+        var tempFile = FileFullName + ".tmp";
+        var backupTempFile = BackupFileFullName + ".tmp";
+        var rollbackTempFile = FileFullName + ".rollback.tmp";
+        try
+        {
+            await using (var fileStream = new FileStream(tempFile, FileMode.Create, FileAccess.Write, FileShare.None, 4096, true))
+                await JsonSerializer.SerializeAsync(fileStream, settings, JsonSerializerOptions);
+            if (!File.Exists(FileFullName))
+            {
+                File.Move(tempFile, FileFullName);
+                return;
+            }
+
+            File.Copy(FileFullName, backupTempFile, true);
+            File.Copy(FileFullName, rollbackTempFile, true);
+            MoveFileReplacingWithRetry(tempFile, FileFullName);
+            try
+            {
+                MoveFileReplacingWithRetry(backupTempFile, BackupFileFullName);
+            }
+            catch
+            {
+                MoveFileReplacingWithRetry(rollbackTempFile, FileFullName);
+                throw;
+            }
+        }
+        finally
+        {
+            if (File.Exists(tempFile))
+                File.Delete(tempFile);
+            if (File.Exists(backupTempFile))
+                File.Delete(backupTempFile);
+            if (File.Exists(rollbackTempFile))
+                File.Delete(rollbackTempFile);
         }
     }
 }
