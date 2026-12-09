@@ -17,6 +17,12 @@ public class SocksServer : Server
     [System.Text.Json.Serialization.JsonIgnore]
     public IReadOnlyList<string>? RemoteHosts { get; set; }
 
+    /// <summary>
+    ///     解析 <see cref="RemoteHosts"/> 所用的节点 DNS；为空表示沿用全局出站 DNS 设置
+    /// </summary>
+    [System.Text.Json.Serialization.JsonIgnore]
+    public string? RemoteDns { get; set; }
+
     public SocksServer()
     {
     }
