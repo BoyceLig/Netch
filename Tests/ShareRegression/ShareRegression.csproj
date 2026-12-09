@@ -13,6 +13,7 @@
     <ProjectReference Include="..\..\Netch\Netch.csproj" />
   </ItemGroup>
   <ItemGroup Condition="'$(NetchAssemblyPath)' != ''">
+    <PackageReference Include="YamlDotNet" Version="16.3.0" />
     <PackageReference Include="System.Text.Json" Version="9.0.8" />
     <PackageReference Include="System.Text.Encoding.CodePages" Version="10.0.3" />
     <PackageReference Include="System.Collections.Immutable" Version="9.0.8" />

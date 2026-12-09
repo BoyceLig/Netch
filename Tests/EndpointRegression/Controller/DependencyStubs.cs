@@ -1,8 +1,7 @@
 using System.ComponentModel;
 
-// Test-only stand-ins for the dependencies that i18N.cs pulls in from the main app
-// (Serilog's Log via a global using, and Netch.Utils.Utils.ComponentIterator).
-// Challenge controls translate static strings directly; generic form traversal is not used.
+// Test-only stand-ins for the dependencies used by translation and UI styling.
+// Match the production walker so the source-linked dialog themes its children.
 
 internal static class Log
 {
@@ -26,6 +25,31 @@ namespace Netch.Utils
         public static void ComponentIterator(in Component component, in Action<Component> func)
         {
             func.Invoke(component);
+            switch (component)
+            {
+                case ListView list:
+                    foreach (ColumnHeader column in list.Columns)
+                        ComponentIterator(column, func);
+                    break;
+                case ToolStripMenuItem menuItem:
+                    foreach (ToolStripItem item in menuItem.DropDownItems)
+                        ComponentIterator(item, func);
+                    break;
+                case MenuStrip menu:
+                    foreach (ToolStripItem item in menu.Items)
+                        ComponentIterator(item, func);
+                    break;
+                case ContextMenuStrip menu:
+                    foreach (ToolStripItem item in menu.Items)
+                        ComponentIterator(item, func);
+                    break;
+                case Control control:
+                    foreach (Control child in control.Controls)
+                        ComponentIterator(child, func);
+                    if (control.ContextMenuStrip != null)
+                        ComponentIterator(control.ContextMenuStrip, func);
+                    break;
+            }
         }
     }
 }

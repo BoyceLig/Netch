@@ -24,6 +24,7 @@ internal static class Program
     {
         await LegacyFallbackChecks();
         await MultipleRemoteChecks();
+        await MihomoTargetChecks();
         await RouteOwnershipChecks();
         await SetupAndCleanupChecks();
         await MainLifecycleChecks();
@@ -185,6 +186,16 @@ internal static class Program
             Require(Exclusions(controller).SequenceEqual(["192.0.2.10", "2001:db8::10", "192.0.2.20", "2001:db8::20"]), "Lost/reordered remote addresses");
             Require(DnsUtils.Calls.Count == 4, "Each remote must query A and AAAA");
         });
+        await Test("node DNS reaches every TUN bypass lookup", async () =>
+        {
+            DnsUtils.Answer("a.example.invalid", "192.0.2.10", "2001:db8::10");
+            var dns = "udp://192.0.2.53:53";
+            var controller = new TUNController();
+            var error = await Failure(() => controller.StartAsync(new SocksServer { RemoteHosts = ["a.example.invalid"], RemoteDns = dns }, new TunMode()));
+            Require(error is NativeInitInterceptedException && Exclusions(controller).SequenceEqual(["192.0.2.10", "2001:db8::10"]),
+                "Node DNS lookup did not reach the native boundary");
+            Require(DnsUtils.Resolvers.SequenceEqual([dns, dns]), "TUN bypass did not resolve A and AAAA through the node DNS");
+        });
         await Test("remote host and resolved-address deduplication", async () =>
         {
             DnsUtils.Answer("a.example.invalid", "192.0.2.10", "2001:db8::10");
@@ -262,6 +273,41 @@ internal static class Program
             Global.Settings.TUNTAP.BypassIPs.Add("2001:db8::/129");
             var error = await Failure(() => new TUNController().StartAsync(new SocksServer(), new TunMode()));
             Require(error is MessageException && DnsUtils.Calls.Count == 0, "Invalid route escaped configuration validation");
+        });
+    }
+
+    private static async Task MihomoTargetChecks()
+    {
+        await Test("Mihomo raw proxy bootstrap extracts default, peer and port-range targets", () =>
+        {
+            var openVpn = new MihomoServer
+            {
+                Proxy = JsonNode.Parse("{\"type\":\"openvpn\",\"server\":\"vpn.example.invalid\"}")!.AsObject()
+            };
+            var openVpnTarget = CoreConnectionTargets.GetPingTarget(openVpn);
+            Require(openVpnTarget is { Host: "vpn.example.invalid", Port: 1194 },
+                "Mihomo OpenVPN did not use its native default port");
+
+            var wireGuard = new MihomoServer
+            {
+                Proxy = JsonNode.Parse("{\"type\":\"wireguard\",\"peers\":[{\"server\":\"wg.example.invalid\",\"port\":51820}]}")!.AsObject()
+            };
+            var wireGuardTarget = CoreConnectionTargets.GetPingTarget(wireGuard);
+            Require(wireGuardTarget is { Host: "wg.example.invalid", Port: 51820 },
+                "Mihomo WireGuard peer endpoint was not extracted");
+
+            var mieru = new MihomoServer
+            {
+                Proxy = JsonNode.Parse("{\"type\":\"mieru\",\"server\":\"mieru.example.invalid\",\"port-range\":\"2000-2010\"}")!.AsObject()
+            };
+            var mieruTarget = CoreConnectionTargets.GetPingTarget(mieru);
+            Require(mieruTarget is { Host: "mieru.example.invalid", Port: 2000 },
+                "Mihomo Mieru port-range did not provide a bootstrap port");
+
+            var mesh = new MihomoServer { Proxy = JsonNode.Parse("{\"type\":\"tailscale\"}")!.AsObject() };
+            Require(CoreConnectionTargets.GetTargets(mesh).Count == 0,
+                "Endpoint-free Mihomo mesh node should not invent a bootstrap target");
+            return Task.CompletedTask;
         });
     }
 
@@ -415,6 +461,7 @@ internal static class Program
             DNSController.Start = () => Task.FromException(new MessageException("synthetic DNS start failure"));
             Require(await Failure(() => Setup(controller)) is MessageException, "DNS start failure swallowed");
             Require(State<bool>(controller, "_dnsInitialized"), "Partial DNS startup not marked for cleanup");
+            Require(NetworkInterfaceUtils.Dns.Count == 0, "The adapter DNS was changed before AioDNS started");
             await controller.StopAsync();
             Require(DNSController.Stops == 1 && RouteHelper.Deletes.Count == 2 && NetworkInterfaceUtils.Metrics.Count == 0, "Partial DNS startup not rolled back");
         });
@@ -504,6 +551,40 @@ internal static class Program
 
     private static async Task MainLifecycleChecks()
     {
+        await Test("Main pins resolved Auto core across async verification and target extraction", async () =>
+        {
+            var initialCore = ECoreType.Singbox;
+            var changedCore = ECoreType.Xray;
+            var input = new Server { Core = ECoreType.Auto };
+            ECoreType? verifiedCore = null;
+            Server? verifiedServer = null;
+            CoreCapabilities.DefaultCore = initialCore;
+            CoreRuntime.VerifyHook = async (core, server) =>
+            {
+                verifiedCore = core;
+                verifiedServer = server;
+                await Task.Yield();
+                CoreCapabilities.DefaultCore = changedCore;
+            };
+
+            await MainController.StartAsync(input);
+
+            Require(input.Core == ECoreType.Auto, "Starting an Auto node mutated the original node");
+            Require(ReferenceEquals(CoreCapabilities.Validated, MainController.Server) && CoreCapabilities.ValidatedCore == initialCore,
+                "Validation did not use the initially resolved core and clone");
+            Require(ReferenceEquals(verifiedServer, MainController.Server) && verifiedCore == initialCore,
+                "Runtime verification did not use the initially resolved core and clone");
+            Require(CoreCapabilities.DefaultCore == changedCore, "Verify hook did not change the global default across its async boundary");
+            Require(MainController.Server!.Core == initialCore && CoreCapabilities.CreatedControllerCore == initialCore,
+                "Controller creation re-resolved the Auto node using the changed default");
+            Require(CoreCapabilities.EffectiveOptionsCore == initialCore && CoreCapabilities.ResolvedCores.Count >= 3 &&
+                    CoreCapabilities.ResolvedCores.All(core => core == initialCore),
+                "Connection target extraction or another startup resolution observed the changed default");
+            Require(MainController.Socks5Server!.RemoteHosts!.SequenceEqual(["proxy.example.invalid"]) &&
+                    DnsUtils.Calls.Any(call => call.Host == "proxy.example.invalid" && call.Family == AddressFamily.Unspecified),
+                "Bootstrap did not use the target extracted for the pinned core");
+            await MainController.StopAsync();
+        });
         await Test("Main propagates current cloned endpoint remotes to SOCKS and mode", async () =>
         {
             var input = new Server
@@ -522,6 +603,23 @@ internal static class Program
             await MainController.StopAsync();
             RequireMainReleased();
             Require(server.Stops == 1 && mode.Stops == 1, "Main did not stop both controllers");
+        });
+        await Test("Main hands the node's effective DNS to bootstrap and the mode", async () =>
+        {
+            var dns = "tls://192.0.2.53";
+            var mode = (ScriptedModeController)ModeService.Controller;
+            await MainController.StartAsync(new Server { EffectiveDns = dns }, new TunMode());
+            Require(DnsUtils.Resolvers.SequenceEqual([dns]), "Bootstrap did not resolve the node address through the node DNS");
+            Require(MainController.Socks5Server!.RemoteDns == dns, "The local SOCKS endpoint lost the node DNS");
+            Require(ReferenceEquals(mode.Received, MainController.Socks5Server) && mode.Received!.RemoteDns == dns, "The mode did not receive the node DNS");
+            await MainController.StopAsync();
+
+            mode = (ScriptedModeController)ModeService.Controller;
+            await MainController.StartAsync(new Server(), new TunMode());
+            Require(DnsUtils.Resolvers.SequenceEqual([dns, null]) && MainController.Socks5Server!.RemoteDns == null,
+                "A node without subscription DNS must keep the global DNS behavior");
+            await MainController.StopAsync();
+            RequireMainReleased();
         });
         await Test("Main tolerates unresolved optional bootstrap backup", async () =>
         {

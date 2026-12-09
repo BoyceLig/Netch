@@ -1,11 +1,14 @@
 using System.Reflection;
 using System.Text.Json;
 using System.Text.Json.Nodes;
+using System.Text.Json.Serialization;
 using Netch;
 using Netch.Enums;
 using Netch.Forms;
+using Netch.JsonConverter;
 using Netch.Models;
 using Netch.Servers;
+using Netch.Utils;
 
 internal static class Program
 {
@@ -18,10 +21,14 @@ internal static class Program
         try
         {
             TestEditor();
+            TestLazyCoreEditors();
             TestDraftIsolation();
             TestNodeSave();
             TestEndpointSave();
+            TestDefaultCoreSelection();
             TestCoreAndNativeOverrides();
+            TestMihomoNodeSave();
+            TestClashNodeCoreSelection();
             if (args.Contains("--render", StringComparer.Ordinal))
                 RenderEditors();
             Console.WriteLine($"PASS: {_checks} node editor assertions.");
@@ -129,6 +136,91 @@ internal static class Program
         Check(xray.ReadOptions().Dial!["tcpFastOpen"]!.GetValue<bool>(), "Xray TCP Fast Open supports bool type");
     }
 
+    private static CoreOptionsEditor OpenCore(ServerForm form, ECoreType core)
+    {
+        var page = Find<TabPage>(form, core == ECoreType.Xray ? "XrayOptionsTabPage" : "SingboxOptionsTabPage");
+        ((TabControl)page.Parent!).SelectedTab = page;
+        // Some tests deliberately load without creating handles; exercise the same idempotent factory.
+        return (CoreOptionsEditor)typeof(ServerForm).GetMethod("EnsureCoreOptions", BindingFlags.Instance | BindingFlags.NonPublic)!
+            .Invoke(form, [core])!;
+    }
+
+    private static void TestLazyCoreEditors()
+    {
+        var original = new HttpServer
+        {
+            Address = "example.invalid", Port = 443,
+            XrayOptions = new CoreProfileOptions { Dial = JsonNode.Parse("{\"tcpFastOpen\":false,\"future\":{\"items\":[1,2]}}")!.AsObject() },
+            SingboxOptions = new CoreProfileOptions { Tls = new JsonObject { ["server_name"] = "example.invalid" } }
+        };
+        Global.Settings = new Setting();
+        Global.Settings.Server.Add(original);
+        using (var form = new HttpForm(original))
+        {
+            Load(form);
+            var xrayTab = Find<TabPage>(form, "XrayOptionsTabPage");
+            var singboxTab = Find<TabPage>(form, "SingboxOptionsTabPage");
+            Check(xrayTab.Controls.Count == 0 && singboxTab.Controls.Count == 0, "node Load defers both advanced editors");
+            Save(form);
+            Check(form.DialogResult == DialogResult.OK && xrayTab.Controls.Count == 0 && singboxTab.Controls.Count == 0,
+                "valid save validates unopened options without constructing editors");
+            Check(JsonNode.DeepEquals(form.Server.XrayOptions.Dial, original.XrayOptions.Dial) &&
+                !ReferenceEquals(form.Server.XrayOptions.Dial, original.XrayOptions.Dial),
+                "unopened options preserve isolated nested JSON on save");
+        }
+        using (var form = new HttpForm(original))
+        {
+            form.Show();
+            var xrayTab = Find<TabPage>(form, "XrayOptionsTabPage");
+            var singboxTab = Find<TabPage>(form, "SingboxOptionsTabPage");
+            var tabs = (TabControl)xrayTab.Parent!;
+            tabs.SelectedTab = xrayTab;
+            var xray = xrayTab.Controls.OfType<CoreOptionsEditor>().Single();
+            Check(singboxTab.Controls.Count == 0, "selecting Xray creates only that editor");
+            Find<TextBox>(xray, "DialJsonTextBox").Text = "{\"tcpFastOpen\":true,\"future\":{\"items\":[3,4]}}";
+            tabs.SelectedTab = singboxTab;
+            Check(singboxTab.Controls.OfType<CoreOptionsEditor>().Count() == 1, "selecting sing-box constructs its editor once");
+            tabs.SelectedTab = xrayTab;
+            Check(ReferenceEquals(xray, xrayTab.Controls.OfType<CoreOptionsEditor>().Single()) &&
+                xray.ReadOptions().Dial!["future"]!["items"]![0]!.GetValue<int>() == 3,
+                "revisiting a lazy editor retains its controls and unsaved JSON");
+            form.Close();
+            Check(original.XrayOptions.Dial!["future"]!["items"]![0]!.GetValue<int>() == 1,
+                "cancel after opening lazy pages leaves the original unchanged");
+        }
+
+        var invalidCases = new (ECoreType Core, string Group, CoreProfileOptions Options)[]
+        {
+            (ECoreType.Xray, "Dial", new() { Dial = new JsonObject { ["tcpFastOpen"] = "true" } }),
+            (ECoreType.Singbox, "Tls", new() { Tls = new JsonObject { ["engine"] = 123 } }),
+            (ECoreType.Singbox, "Dial", new() { Dial = new JsonObject { ["tcp_fast_open"] = "false" } }),
+            (ECoreType.Xray, "Root", new() { Root = new JsonObject { ["api"] = new JsonObject() } }),
+            (ECoreType.Xray, "Endpoint", new() { Endpoint = new JsonObject { ["future"] = true } }),
+            (ECoreType.Singbox, "FinalMask", new() { FinalMask = new JsonObject { ["tcp"] = new JsonArray() } }),
+            (ECoreType.Singbox, "AdditionalOptions", new() { AdditionalOptions = new() { ["future"] = JsonSerializer.SerializeToElement(new { nested = 1 }) } })
+        };
+        foreach (var (core, group, options) in invalidCases)
+        {
+            var node = new HttpServer { Address = "example.invalid", Port = 443 };
+            if (core == ECoreType.Xray) node.XrayOptions = options; else node.SingboxOptions = options;
+            Global.Settings.Server.Clear();
+            Global.Settings.Server.Add(node);
+            using var form = new HttpForm(node);
+            Load(form);
+            Save(form);
+            Check(form.DialogResult != DialogResult.OK && ReferenceEquals(Global.Settings.Server.Single(), node),
+                $"unopened {core} {group} validation blocks publishing the node");
+            var page = Find<TabPage>(form, core == ECoreType.Xray ? "XrayOptionsTabPage" : "SingboxOptionsTabPage");
+            Check(ReferenceEquals(((TabControl)page.Parent!).SelectedTab, page) && page.Controls.OfType<CoreOptionsEditor>().Any(),
+                $"unopened {core} {group} failure reveals the editor for correction");
+            Check(Find<TextBox>(page, group + "JsonTextBox").Text.Length > 0, "invalid imported content remains available");
+        }
+        using var grouped = new HttpForm(new HttpServer { Address = "example.invalid", Port = 443, Group = "subscription" });
+        Load(grouped);
+        Check(!OpenCore(grouped, ECoreType.Xray).Enabled && !OpenCore(grouped, ECoreType.Singbox).Enabled,
+            "lazy subscription editors remain read-only");
+    }
+
     private static ServerForm Create(Server server)
     {
         var formName = server.ConfigType switch
@@ -138,6 +230,7 @@ internal static class Program
             EConfigType.Naive or EConfigType.MASQUE => "SingboxServerForm",
             EConfigType.OpenVPN or EConfigType.OpenConnect => "EndpointServerForm",
             EConfigType.Anytls => "AnytlsForm",
+            EConfigType.Mihomo => "MihomoServerForm",
             _ => server.ConfigType + "Form"
         };
         var type = typeof(ServerForm).Assembly.GetType("Netch.Servers." + formName)!;
@@ -246,6 +339,56 @@ internal static class Program
         Check(!ReferenceEquals(wgForm.Server.SingboxOptions.Endpoint, wireguard.SingboxOptions.Endpoint), "WireGuard endpoint accepted JSON remains isolated");
     }
 
+    private static void TestDefaultCoreSelection()
+    {
+        var previousSettings = Global.Settings;
+        try
+        {
+            Global.Settings = new Setting();
+            foreach (var (preferred, expected) in new[]
+            {
+                (ECoreType.Auto, ECoreType.Xray),
+                (ECoreType.Singbox, ECoreType.Singbox),
+                (ECoreType.Mihomo, ECoreType.Mihomo)
+            })
+            {
+                Global.Settings.DefaultCore = preferred;
+                var original = new VLESSServer
+                {
+                    Address = "example.invalid", Port = 443, Network = "ws",
+                    Password = "11111111-1111-1111-1111-111111111111"
+                };
+                Global.Settings.Server.Clear();
+                Global.Settings.Server.Add(original);
+                using var form = Create(original);
+                Load(form);
+                var core = Find<ComboBox>(form, "CoreComboBox");
+                var network = Find<ComboBox>(form, "NetworkComboBox");
+                var note = (Label)typeof(ServerForm).GetField("_coreNote", BindingFlags.Instance | BindingFlags.NonPublic)!.GetValue(form)!;
+                Check(Equals(core.SelectedItem, ECoreType.Auto) && note.Text.Contains(expected.ToString()),
+                    preferred + " default is reflected in the Auto preview");
+                Check(network.Items.Contains("h2") == (expected is ECoreType.Singbox or ECoreType.Mihomo)
+                    && network.Items.Contains("xdrive") == (expected == ECoreType.Xray),
+                    preferred + " default controls the Auto transport choices");
+                Save(form);
+                Check(form.DialogResult == DialogResult.OK && form.Server.Core == ECoreType.Auto && original.Core == ECoreType.Auto,
+                    preferred + " default never replaces the saved node's Auto choice");
+            }
+
+            Global.Settings.DefaultCore = ECoreType.Singbox;
+            var explicitNode = new VLESSServer { Core = ECoreType.Xray, Address = "example.invalid", Port = 443, Network = "ws" };
+            using var explicitForm = Create(explicitNode);
+            Load(explicitForm);
+            Check(Equals(Find<ComboBox>(explicitForm, "CoreComboBox").SelectedItem, ECoreType.Xray)
+                && Find<ComboBox>(explicitForm, "NetworkComboBox").Items.Contains("xdrive"),
+                "explicit node core controls the editor independently of the global default");
+        }
+        finally
+        {
+            Global.Settings = previousSettings;
+        }
+    }
+
     private static void TestCoreAndNativeOverrides()
     {
         foreach (var original in new Server[] { new VMessServer(), new VLESSServer(), new TrojanServer() })
@@ -295,7 +438,7 @@ internal static class Program
             Global.Settings.Server.Add(original);
             using var form = new Hysteria2Form(original);
             Load(form);
-            var editor = Find<TabPage>(form, "SingboxOptionsTabPage");
+            var editor = OpenCore(form, ECoreType.Singbox);
             Find<TextBox>(editor, "OutboundJsonTextBox").Text = outbound;
             Save(form);
             Check(form.DialogResult == DialogResult.OK && form.Server.Address == "" && form.Server.Port == 0,
@@ -316,6 +459,132 @@ internal static class Program
             "Hysteria2 still requires a remote when neither native server ports nor realm is configured");
     }
 
+    private static void TestMihomoNodeSave()
+    {
+        var proxy = JsonNode.Parse("""
+            {"name":"raw node","type":"ss","server":"example.invalid","port":443,
+             "cipher":"aes-128-gcm","password":"00123","plugin":"v2ray-plugin",
+             "plugin-opts":{"mode":"websocket","tls":true,"headers":{"X-Future":"kept"}}}
+            """)!.AsObject();
+        var original = new MihomoServer { Proxy = proxy };
+        proxy["plugin-opts"]!["headers"]!["X-Future"] = "external change";
+        Check(original.Proxy["plugin-opts"]!["headers"]!["X-Future"]!.GetValue<string>() == "kept",
+            "Mihomo load isolates nested raw proxy fields");
+        Global.Settings.Server.Clear();
+        Global.Settings.Server.Add(original);
+        using var form = Create(original);
+        Load(form);
+        var core = Find<ComboBox>(form, "CoreComboBox");
+        Check(core.Items.Contains(ECoreType.Mihomo) && !core.Items.Contains(ECoreType.Xray) && !core.Items.Contains(ECoreType.Singbox),
+            "raw Mihomo node offers its compatible core");
+        Check(!form.Controls.Find("XrayOptionsTabPage", true).Any() && !form.Controls.Find("SingboxOptionsTabPage", true).Any(),
+            "raw Mihomo editor omits unrelated advanced options");
+        ((MihomoServer)form.Server).Proxy["plugin-opts"]!["headers"]!["X-Future"] = "draft only";
+        Check(original.Proxy["plugin-opts"]!["headers"]!["X-Future"]!.GetValue<string>() == "kept",
+            "Mihomo editor draft clones nested proxy fields");
+        var editor = Find<TextBox>(form, "MihomoProxyJsonTextBox");
+        editor.Text = "{\"proxies\":[]}";
+        Save(form);
+        Check(form.DialogResult != DialogResult.OK && ReferenceEquals(Global.Settings.Server.Single(), original),
+            "whole Clash configuration cannot replace an independent node");
+        Check(original.Address == "example.invalid" && original.Port == 443,
+            "invalid raw edit preserves the original endpoint");
+        var changed = original.Proxy.DeepClone().AsObject();
+        changed["name"] = "JSON node";
+        changed["server"] = "changed.invalid";
+        changed["port"] = 8443;
+        editor.Text = changed.ToJsonString();
+        Find<TextBox>(form, "RemarkTextBox").Text = "editor remark";
+        Save(form);
+        Check(form.DialogResult == DialogResult.OK && Global.Settings.Server.Single() is MihomoServer,
+            "valid single proxy JSON saves as an independent Mihomo node");
+        var accepted = (MihomoServer)form.Server;
+        Check(accepted.Address == "changed.invalid" && accepted.Port == 8443 && accepted.Remarks == "editor remark" &&
+            accepted.Proxy["name"]!.GetValue<string>() == "editor remark",
+            "raw JSON updates endpoint while the explicit remark becomes the saved proxy name");
+        Check(accepted.Proxy["password"]!.GetValue<string>() == "00123" &&
+            accepted.Proxy["plugin-opts"]!["headers"]!["X-Future"]!.GetValue<string>() == "kept",
+            "raw save preserves credentials and nested protocol options");
+        accepted.Proxy["plugin-opts"]!["headers"]!["X-Future"] = "accepted only";
+        Check(original.Proxy["plugin-opts"]!["headers"]!["X-Future"]!.GetValue<string>() == "kept",
+            "accepted proxy never aliases the source node");
+        var options = Global.NewCustomJsonSerializerOptions();
+        options.Converters.Add(new ServerConverterWithTypeDiscriminator());
+        options.Converters.Add(new JsonStringEnumConverter());
+        var roundTrip = JsonSerializer.Deserialize<Server>(JsonSerializer.Serialize<Server>(accepted, options), options)!;
+        Check(roundTrip is MihomoServer restored && restored.Proxy["name"]!.GetValue<string>() == "editor remark" &&
+            roundTrip.Remarks == "editor remark" && roundTrip.Address == "changed.invalid",
+            "persisted raw proxy restores matching JSON name and edited common fields");
+
+        using var created = Create(new MihomoServer());
+        Load(created);
+        Find<TextBox>(created, "MihomoProxyJsonTextBox").Text = """
+            {"name":"created","type":"socks5","server":"new.invalid","port":1080}
+            """;
+        Save(created);
+        Check(created.DialogResult == DialogResult.OK && created.Server.Address == "new.invalid" && created.Server.Port == 1080,
+            "new raw proxy endpoint is read before hidden base endpoint validation");
+        Check(created.Server.SubscriptionDns == null, "a manually created raw node has no subscription DNS");
+
+        var imported = new MihomoServer
+        {
+            Proxy = JsonNode.Parse("""{"name":"imported","type":"ss","server":"imported.invalid","port":443,"cipher":"aes-128-gcm","password":"00123"}""")!.AsObject(),
+            SubscriptionDns = "https://doh.pub/dns-query"
+        };
+        Global.Settings.Server.Clear();
+        Global.Settings.Server.Add(imported);
+        using var recorded = Create(imported);
+        Load(recorded);
+        Check(Find<TextBox>(recorded, "SubscriptionDnsTextBox") is { ReadOnly: true, Text: "https://doh.pub/dns-query" },
+            "Mihomo editor shows the recorded subscription DNS as a read-only value");
+        Find<TextBox>(recorded, "RemarkTextBox").Text = "renamed";
+        Save(recorded);
+        Check(recorded.DialogResult == DialogResult.OK && ((MihomoServer)recorded.Server).SubscriptionDns == "https://doh.pub/dns-query",
+            "saving a raw node keeps its recorded subscription DNS");
+        using var groupedImport = Create(new MihomoServer
+        {
+            Proxy = JsonNode.Parse("""{"name":"grouped","type":"ss","server":"grouped.invalid","port":443,"cipher":"aes-128-gcm","password":"00123"}""")!.AsObject(),
+            SubscriptionDns = "223.5.5.5", Group = "subscription"
+        });
+        Load(groupedImport);
+        Check(Find<TextBox>(groupedImport, "SubscriptionDnsTextBox") is { Enabled: true, ReadOnly: true } &&
+              Find<TextBox>(groupedImport, "SubscriptionDnsTextBox").Text == "223.5.5.5",
+            "subscription nodes keep the recorded DNS display read-only");
+        using var typed = Create(new SocksServer { Address = "example.invalid", Port = 1080 });
+        Load(typed);
+        Check(Find<TextBox>(typed, "SubscriptionDnsTextBox").Text.Contains("未提供"),
+            "nodes without subscription DNS show the global resolver fallback");
+    }
+
+    private static void TestClashNodeCoreSelection()
+    {
+        const string yaml = """
+            dns: {proxy-server-nameserver: [223.5.5.5]}
+            proxies:
+              - {name: imported, type: trojan, server: node.invalid, port: 443, password: fixture}
+            """;
+        Check(ClashSubscriptionParser.TryParse(yaml, out var nodes, out _) && nodes is [TrojanServer],
+            "an imported Trojan uses its protocol editor");
+        var imported = (TrojanServer)nodes.Single();
+        imported.Group = "subscription";
+        Global.Settings.Server.Clear();
+        Global.Settings.Server.Add(imported);
+        using var form = new TrojanForm(imported);
+        Load(form);
+        Find<TextBox>(form, "MihomoOptionsTextBox").Text = """{"udp":false,"ip-version":"ipv4-prefer"}""";
+        var core = Find<ComboBox>(form, "CoreComboBox");
+        Check(core.Enabled && Find<TextBox>(form, "SubscriptionDnsTextBox") is { ReadOnly: true, Text: "223.5.5.5" },
+            "the subscription node can change core and displays its DNS");
+        core.SelectedItem = ECoreType.Singbox;
+        Save(form);
+        Check(form.DialogResult == DialogResult.OK &&
+              Global.Settings.Server.Single() is TrojanServer { Core: ECoreType.Singbox, SubscriptionDns: "223.5.5.5", Password: "fixture" },
+            "saving the new core preserves the protocol, credentials and DNS");
+        var proxy = MihomoConfigUtils.BuildProxy(Global.Settings.Server.Single());
+        Check(proxy["udp"]!.GetValue<bool>() == false && proxy["ip-version"]!.GetValue<string>() == "ipv4-prefer",
+            "Mihomo overrides persist independently from the selected core and replace imported values");
+    }
+
     private static void RenderEditors()
     {
         using var form = new HttpForm(new HttpServer { Address = "example.com", Port = 443, Remarks = "测试节点", Core = ECoreType.Xray });
@@ -332,6 +601,24 @@ internal static class Program
         form.DrawToBitmap(bitmap, new Rectangle(Point.Empty, form.Size));
         bitmap.Save(Path.Combine(AppContext.BaseDirectory, "node-advanced.png"));
         Check(tabs.SelectedTab!.Controls[0].Width > 400, "advanced shared editor fills available node tab width");
+
+        using var mihomo = Create(new MihomoServer
+        {
+            Proxy = JsonNode.Parse("""
+                {"name":"Clash 导入节点","type":"socks5","server":"example.invalid","port":1080}
+                """)!.AsObject()
+        });
+        Load(mihomo);
+        mihomo.Show();
+        var rawTabs = (TabControl)typeof(ServerForm).GetField("_tabs", BindingFlags.Instance | BindingFlags.NonPublic)!.GetValue(mihomo)!;
+        rawTabs.SelectedIndex = 1;
+        mihomo.PerformLayout();
+        mihomo.Update();
+        var rawEditor = Find<TextBox>(mihomo, "MihomoProxyJsonTextBox");
+        Check(rawEditor.Width > 400 && rawEditor.Height > 250, "Mihomo single proxy editor fills the available tab");
+        using var rawBitmap = new Bitmap(mihomo.Width, mihomo.Height);
+        mihomo.DrawToBitmap(rawBitmap, new Rectangle(Point.Empty, mihomo.Size));
+        rawBitmap.Save(Path.Combine(AppContext.BaseDirectory, "node-mihomo.png"));
     }
 
     private static void TestNodeSave()
@@ -343,6 +630,7 @@ internal static class Program
         using (var form = new HttpForm(original))
         {
             Load(form);
+            OpenCore(form, ECoreType.Singbox);
             Find<TextBox>(form, "UsernameTextBox").Text = "new-user";
             Find<TextBox>(form, "RemarkTextBox").Text = "new";
             Find<ComboBox>(form, "EchForceQueryComboBox").Text = "full";

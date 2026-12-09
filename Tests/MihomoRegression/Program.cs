@@ -28,7 +28,7 @@ internal static class Program
             try
             {
                 NodeChecks.Run();
-                Console.WriteLine("PASS: SSR model, sharing and editor checks.");
+                Console.WriteLine("PASS: Mihomo typed/raw node mapping, SSR sharing and editor checks.");
                 await StatusChecks.RunAsync();
                 Console.WriteLine("PASS: main-window delay and connection status checks.");
                 await LoopbackSsrFixture.RunAsync();

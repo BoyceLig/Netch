@@ -5,6 +5,7 @@
     <UseWindowsForms>true</UseWindowsForms>
     <ImplicitUsings>enable</ImplicitUsings>
     <Nullable>annotations</Nullable>
+    <LangVersion>latest</LangVersion>
     <EnableDefaultCompileItems>false</EnableDefaultCompileItems>
   </PropertyGroup>
   <ItemGroup>
@@ -14,8 +15,12 @@
     <Compile Include="..\..\..\Netch\Services\EndpointAuthenticationProtocol.cs" Link="EndpointAuthenticationProtocol.cs" />
     <Compile Include="..\..\..\Netch\Services\EndpointAuthenticationService.cs" Link="EndpointAuthenticationService.cs" />
     <Compile Include="..\..\..\Netch\Forms\EndpointAuthenticationForm.cs" Link="EndpointAuthenticationForm.cs" />
+    <Compile Include="..\..\..\Netch\Forms\SettingsInputFrame.cs" Link="SettingsInputFrame.cs" />
+    <Compile Include="..\..\..\Netch\Forms\SettingsTabControl.cs" Link="SettingsTabControl.cs" />
+    <Compile Include="..\..\..\Netch\Forms\SettingsSection.cs" Link="SettingsSection.cs" />
     <Compile Include="..\..\..\Netch\Servers\Singbox\SingboxController.cs" Link="SingboxController.cs" />
     <Compile Include="..\..\..\Netch\Utils\i18N.cs" Link="i18N.cs" />
+    <Compile Include="..\..\..\Netch\Utils\UiTheme.cs" Link="UiTheme.cs" />
     <Content Include="..\..\..\Netch\Resources\zh-CN" Link="zh-CN" CopyToOutputDirectory="PreserveNewest" />
   </ItemGroup>
 </Project>

@@ -23,6 +23,7 @@ internal static class NodeChecks
         try
         {
             RegistrationAndModel();
+            MihomoProxyMappings();
             ProtocolLinks();
             LegacyAndNativeLinks();
             Validation();
@@ -64,6 +65,266 @@ internal static class NodeChecks
         server.Password = Password;
         Check(!server.MaskedData().Contains(Password, StringComparison.Ordinal), "Masked node data must omit credentials.");
         Check(CoreCapabilities.AvailableCores(EConfigType.ShadowsocksR).SequenceEqual(new[] { ECoreType.Auto, ECoreType.Mihomo }), "SSR core choices must come from the shared capability table.");
+        Check((int)EConfigType.Mihomo == 16 && CoreCapabilities.AvailableCores(EConfigType.Mihomo).SequenceEqual(new[] { ECoreType.Auto, ECoreType.Mihomo }),
+            "The generic native Mihomo node must append its enum value and select only Mihomo.");
+    }
+
+    private static void MihomoProxyMappings()
+    {
+        var previousDefault = Global.Settings.DefaultCore;
+        Global.Settings.DefaultCore = ECoreType.Mihomo;
+        try
+        {
+            var nodes = new (Server Server, string Type)[]
+            {
+                (new ShadowsocksServer(), "ss"),
+                (new ShadowsocksRServer(), "ssr"),
+                (new SocksServer(), "socks5"),
+                (new HttpServer(), "http"),
+                (new VMessServer(), "vmess"),
+                (new VLESSServer(), "vless"),
+                (new SnellServer(), "snell"),
+                (new TrojanServer(), "trojan"),
+                (new Hysteria2Server(), "hysteria2"),
+                (new WireGuardServer(), "wireguard"),
+                (new TUICServer(), "tuic"),
+                (new AnytlsServer(), "anytls")
+            };
+            foreach (var (server, expectedType) in nodes)
+            {
+                server.Address = "node.example.invalid";
+                server.Port = 443;
+                server.Core = ECoreType.Auto;
+                switch (server)
+                {
+                    case ShadowsocksServer shadowsocks:
+                        shadowsocks.Password = Password;
+                        shadowsocks.ProtoExtra.SsMethod = "aes-128-gcm";
+                        break;
+                    case ShadowsocksRServer ssr:
+                        ssr.Password = Password;
+                        break;
+                    case TUICServer tuic:
+                        tuic.Username = "11111111-1111-1111-1111-111111111111";
+                        tuic.Password = Password;
+                        tuic.HeaderType = Constants.TuicCongestionControls[0];
+                        break;
+                    case AnytlsServer anytls:
+                        anytls.Password = Password;
+                        break;
+                    case VLESSServer vless:
+                        vless.Password = "11111111-1111-1111-1111-111111111111";
+                        vless.ProtoExtra.VlessEncryption = "none";
+                        break;
+                    case VMessServer vmess:
+                        vmess.Password = "11111111-1111-1111-1111-111111111111";
+                        vmess.ProtoExtra.VmessSecurity = "auto";
+                        break;
+                    case TrojanServer trojan:
+                        trojan.Password = Password;
+                        break;
+                    case Hysteria2Server hysteria2:
+                        hysteria2.Password = Password;
+                        break;
+                    case WireGuardServer wireGuard:
+                        wireGuard.Password = "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=";
+                        wireGuard.ProtoExtra.WgPublicKey = "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=";
+                        wireGuard.ProtoExtra.WgInterfaceAddress = "10.0.0.2/32";
+                        break;
+                    case SnellServer snell:
+                        snell.Password = Password;
+                        break;
+                }
+
+                Check(CoreCapabilities.Supports(server.ConfigType, ECoreType.Mihomo), server.ConfigType + " is missing its Mihomo capability.");
+                Check(CoreCapabilities.Resolve(server) == ECoreType.Mihomo, server.ConfigType + " did not resolve to the selected default Mihomo core.");
+                var proxy = MihomoConfigUtils.BuildProxy(server);
+                Check(MihomoProxySupport.GetString(proxy, "type") == expectedType, server.ConfigType + " mapped to the wrong Mihomo proxy type.");
+                Check(MihomoProxySupport.GetString(proxy, "server") == "node.example.invalid" && MihomoProxySupport.GetPort(proxy) == 443,
+                    server.ConfigType + " lost its endpoint during Mihomo mapping.");
+                MihomoProxySupport.Validate(proxy);
+            }
+
+            Check(!CoreCapabilities.Supports(EConfigType.Naive, ECoreType.Mihomo) &&
+                  !CoreCapabilities.Supports(EConfigType.OpenConnect, ECoreType.Mihomo) &&
+                  !CoreCapabilities.Supports(EConfigType.OpenVPN, ECoreType.Mihomo) &&
+                  CoreCapabilities.AvailableCores(EConfigType.OpenVPN).SequenceEqual(new[] { ECoreType.Auto, ECoreType.Singbox }),
+                "Naive, OpenConnect and typed OpenVPN must not offer Mihomo without supported typed mappings.");
+            Check(!CoreCapabilities.Supports(EConfigType.MASQUE, ECoreType.Mihomo) &&
+                  CoreCapabilities.AvailableCores(EConfigType.MASQUE).SequenceEqual(new[] { ECoreType.Auto, ECoreType.Xray }) &&
+                  CoreCapabilities.Resolve(new MASQUEServer()) == ECoreType.Xray && MihomoProxySupport.IsSupported("masque"),
+                "Typed MASQUE must retain its Xray fallback while native key-based Mihomo MASQUE remains available.");
+            var typedMasque = new MASQUEServer { Core = ECoreType.Mihomo, Address = "masque.example.invalid", Port = 443 };
+            var rejectedMasque = false;
+            try { CoreCapabilities.Validate(typedMasque, ECoreType.Mihomo); }
+            catch (MessageException) { rejectedMasque = true; }
+            Check(rejectedMasque, "The user/password MASQUE editor must reject an explicit Mihomo selection.");
+            rejectedMasque = false;
+            try { MihomoConfigUtils.BuildProxy(typedMasque); }
+            catch (MessageException) { rejectedMasque = true; }
+            Check(rejectedMasque, "Direct Mihomo config generation must not map incompatible typed MASQUE credentials.");
+            Check(CoreCapabilities.AvailableTransports(EConfigType.VLESS, ECoreType.Mihomo).Contains("h2"),
+                "Mihomo VLESS must expose the supported H2 transport.");
+            var vlessH2 = new VLESSServer
+            {
+                Core = ECoreType.Mihomo,
+                Address = "h2.example.invalid",
+                Port = 443,
+                Password = "11111111-1111-1111-1111-111111111111",
+                Network = "h2",
+                Path = "/fixture",
+                RequestHost = "host.example.invalid"
+            };
+            var h2Proxy = MihomoConfigUtils.BuildProxy(vlessH2);
+            Check(MihomoProxySupport.GetString(h2Proxy, "network") == "h2" &&
+                  h2Proxy["h2-opts"]!["path"]!.GetValue<string>() == "/fixture" &&
+                  h2Proxy["h2-opts"]!["host"]![0]!.GetValue<string>() == "host.example.invalid",
+                "VLESS H2 transport must map its scalar path and host list into Mihomo h2-opts.");
+            vlessH2.Network = "httpupgrade";
+            var upgradeProxy = MihomoConfigUtils.BuildProxy(vlessH2);
+            Check(upgradeProxy["network"]!.GetValue<string>() == "ws" &&
+                  upgradeProxy["ws-opts"]!["v2ray-http-upgrade"]!.GetValue<bool>() &&
+                  upgradeProxy["ws-opts"]!["path"]!.GetValue<string>() == "/fixture" &&
+                  upgradeProxy["http-upgrade-opts"] == null,
+                "HTTP upgrade must activate Mihomo's WebSocket upgrade flag instead of an ignored network value.");
+            Check(CoreCapabilities.AvailableTransports(EConfigType.Trojan, ECoreType.Mihomo)
+                    .SequenceEqual(new[] { "tcp", "ws", "grpc", "httpupgrade" }),
+                "Mihomo Trojan must not offer HTTP/H2 networks that silently fall back to TCP.");
+            var trojanHttp = new TrojanServer
+            {
+                Core = ECoreType.Mihomo, Address = "trojan.example.invalid", Port = 443,
+                Password = Password, Network = "tcp", HeaderType = Constants.TcpHeaderHttp
+            };
+            var rejectedTrojanHttp = false;
+            try { MihomoConfigUtils.BuildProxy(trojanHttp); }
+            catch (MessageException) { rejectedTrojanHttp = true; }
+            Check(rejectedTrojanHttp, "Trojan TCP HTTP camouflage must not bypass the Mihomo transport capability check.");
+            Check(MihomoProxySupport.SupportedTypes.Count == 24 &&
+                  MihomoProxySupport.IsSupported("easytier") && !MihomoProxySupport.IsSupported("openconnect"),
+                "The native Mihomo editor must expose the complete pinned proxy type set and reject unknown types.");
+
+            foreach (var port in new[] { JsonValue.Create((ushort)8443), JsonValue.Create(8443U), JsonValue.Create(8443L), JsonValue.Create(8443), JsonValue.Create("8443") })
+            {
+                var numericPort = new MihomoServer
+                {
+                    Proxy = new JsonObject { ["type"] = "socks5", ["server"] = "raw.example.invalid", ["port"] = port }
+                };
+                Check(numericPort.Port == 8443 && MihomoProxySupport.GetPort(MihomoConfigUtils.BuildProxy(numericPort)) == 8443,
+                    "Native Mihomo endpoint ports must support integral JSON values regardless of their CLR integer type.");
+            }
+            foreach (var port in new[] { JsonValue.Create(65536U), JsonValue.Create(-1L), JsonValue.Create(443.5), JsonValue.Create(true) })
+            {
+                var invalidPort = new JsonObject { ["type"] = "socks5", ["server"] = "raw.example.invalid", ["port"] = port };
+                var rejectedPort = false;
+                try { MihomoProxySupport.Validate(invalidPort); }
+                catch (MessageException) { rejectedPort = true; }
+                Check(rejectedPort, "Native Mihomo endpoint ports must reject out-of-range, fractional and boolean values.");
+            }
+
+            var source = JsonNode.Parse("{\"name\":\"original\",\"type\":\"vmess\",\"server\":\"raw.example.invalid\",\"port\":8443,\"future\":{\"values\":[1]}}")!.AsObject();
+            var raw = new MihomoServer { Core = ECoreType.Mihomo };
+            raw.LoadProxy(source);
+            source["future"]!["values"]![0] = 9;
+            Check(raw.Proxy["future"]!["values"]![0]!.GetValue<int>() == 1,
+                "Loading a Mihomo raw proxy must deep-clone the caller's JSON.");
+            var clonedRaw = (MihomoServer)raw.Clone();
+            clonedRaw.Proxy["future"]!["values"]![0] = 3;
+            Check(raw.Proxy["future"]!["values"]![0]!.GetValue<int>() == 1,
+                "Cloning a Mihomo node must deep-clone its proxy JSON.");
+            raw.Remarks = "edited raw name";
+            raw.Address = "edited.example.invalid";
+            raw.Port = 9443;
+            var rawBuilt = MihomoConfigUtils.BuildProxy(raw);
+            Check(rawBuilt["name"]!.GetValue<string>() == "edited raw name" &&
+                  rawBuilt["server"]!.GetValue<string>() == "edited.example.invalid" &&
+                  rawBuilt["port"]!.GetValue<int>() == 9443,
+                "Raw Mihomo builds must synchronize editable name and host endpoint fields.");
+            var rawTarget = CoreConnectionTargets.GetTargets(raw).Single();
+            Check(rawTarget.Host == "edited.example.invalid" && rawTarget.Port == 9443,
+                "Raw Mihomo bootstrap targets must use the same effective endpoint as the generated proxy.");
+            rawBuilt["future"]!["values"]![0] = 2;
+            Check(raw.Proxy["future"]!["values"]![0]!.GetValue<int>() == 1,
+                "The generated Mihomo proxy must not alias the stored raw node.");
+
+            foreach (var name in new[] { "DIRECT", "REJECT", "REJECT-DROP", "COMPATIBLE", "PASS", "PASS-RULE", "GLOBAL", "\tDIRECT\t" })
+            {
+                raw.Remarks = name;
+                var namedProxy = MihomoConfigUtils.BuildProxy(raw);
+                Check(namedProxy["name"]!.GetValue<string>() != name.Trim() && raw.Remarks == name &&
+                      raw.Proxy["name"]!.GetValue<string>() == "original",
+                    "A reserved runtime proxy name must be disambiguated without rewriting the stored node.");
+            }
+
+            var peerNode = new MihomoServer { Core = ECoreType.Mihomo };
+            peerNode.LoadProxy(JsonNode.Parse("{\"type\":\"wireguard\",\"peers\":[{\"server\":\"peer.example.invalid\",\"port\":51820}]}")!.AsObject());
+            peerNode.Address = "legacy.example.invalid";
+            peerNode.Port = 443;
+            var peerProxy = MihomoConfigUtils.BuildProxy(peerNode);
+            Check(peerProxy["server"] == null && peerProxy["peers"]![0]!["server"]!.GetValue<string>() == "peer.example.invalid",
+                "Raw composite WireGuard peers must not be overwritten by the shared endpoint fields.");
+            var peerTarget = CoreConnectionTargets.GetTargets(peerNode).Single();
+            Check(peerTarget.Host == "peer.example.invalid" && peerTarget.Port == 51820,
+                "Composite Mihomo bootstrap targets must retain peer endpoints instead of legacy scalar fields.");
+
+            var openVpn = new MihomoServer { Core = ECoreType.Mihomo };
+            openVpn.LoadProxy(JsonNode.Parse("{\"type\":\"openvpn\",\"server\":\"vpn.example.invalid\",\"ca\":\"inline-ca\"}")!.AsObject());
+            Check(openVpn.Port == 1194 && MihomoProxySupport.GetPort(MihomoConfigUtils.BuildProxy(openVpn)) == 1194,
+                "Raw Mihomo OpenVPN must honor its default port when a required CA is present.");
+            var openVpnProxy = MihomoConfigUtils.BuildProxy(openVpn);
+            Check(openVpnProxy["ca"]!.GetValue<string>() == "inline-ca",
+                "Raw Mihomo OpenVPN fields must retain the CA required by Mihomo.");
+            var missingOpenVpnCa = new MihomoServer { Core = ECoreType.Mihomo };
+            missingOpenVpnCa.LoadProxy(JsonNode.Parse("{\"type\":\"openvpn\",\"server\":\"vpn.example.invalid\"}")!.AsObject());
+            var rejected = false;
+            try { MihomoConfigUtils.BuildProxy(missingOpenVpnCa); }
+            catch (MessageException error) { rejected = error.Message.Contains("requires a CA certificate", StringComparison.Ordinal); }
+            Check(rejected, "Raw Mihomo OpenVPN without the required CA must fail before core startup.");
+
+            var mieru = new MihomoServer { Core = ECoreType.Mihomo };
+            mieru.LoadProxy(JsonNode.Parse("{\"type\":\"mieru\",\"server\":\"mieru.example.invalid\",\"port-range\":\"2000-2010\"}")!.AsObject());
+            Check(mieru.Port == 0 && CoreCapabilities.AllowsEmptyEndpoint(mieru, ECoreType.Mihomo),
+                "A Mihomo port-range node may omit the scalar port without bypassing its native fields.");
+            MihomoProxySupport.Validate(MihomoConfigUtils.BuildProxy(mieru));
+
+            var empty = new MihomoServer { Core = ECoreType.Mihomo };
+            rejected = false;
+            try { MihomoConfigUtils.BuildProxy(empty); }
+            catch (MessageException) { rejected = true; }
+            Check(rejected, "A generic Mihomo ConfigType without a valid proxy type must not pass endpoint checks.");
+            var emptyMesh = new MihomoServer { Core = ECoreType.Mihomo };
+            emptyMesh.LoadProxy(JsonNode.Parse("{\"type\":\"tailscale\"}")!.AsObject());
+            Check(CoreCapabilities.AllowsEmptyEndpoint(emptyMesh, ECoreType.Mihomo) &&
+                  MihomoProxySupport.GetString(MihomoConfigUtils.BuildProxy(emptyMesh), "type") == "tailscale",
+                "A supported Mihomo mesh type may use its type-specific endpoint-free configuration.");
+
+            var typedOpenVpn = new OpenVPNServer
+            {
+                Core = ECoreType.Mihomo,
+                Address = "vpn.example.invalid",
+                Port = 1194
+            };
+            rejected = false;
+            try { CoreCapabilities.Validate(typedOpenVpn, ECoreType.Mihomo); }
+            catch (MessageException error) { rejected = error.Message.Contains("does not support", StringComparison.Ordinal); }
+            Check(rejected, "Typed OpenVPN must remain sing-box-only until its editor can provide Mihomo's mandatory CA; imported native proxy JSON remains available.");
+
+            var incompatible = new VLESSServer
+            {
+                Core = ECoreType.Mihomo,
+                Address = "node.example.invalid",
+                Port = 443,
+                Password = "11111111-1111-1111-1111-111111111111",
+                Network = "kcp"
+            };
+            rejected = false;
+            try { MihomoConfigUtils.BuildProxy(incompatible); }
+            catch (MessageException) { rejected = true; }
+            Check(rejected, "An incompatible Mihomo transport must be rejected explicitly.");
+        }
+        finally
+        {
+            Global.Settings.DefaultCore = previousDefault;
+        }
     }
 
     private static void ProtocolLinks()

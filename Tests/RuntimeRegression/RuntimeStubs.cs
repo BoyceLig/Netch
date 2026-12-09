@@ -25,7 +25,7 @@ internal static class RuntimeTrace
         Global.Settings = new();
         Netch.Utils.DnsUtils.Reset();
         Netch.Utils.CoreCapabilities.Reset();
-        Netch.Utils.CoreRuntime.Failure = null;
+        Netch.Utils.CoreRuntime.Reset();
         Netch.Utils.NetworkInterfaceUtils.Reset();
         Netch.Utils.PortHelper.Failure = null;
         Netch.Utils.PortHelper.CheckedPorts.Clear();
@@ -161,18 +161,21 @@ namespace Netch.Models
     }
     public class Server : ICloneable
     {
+        private ECoreType _coreType = ECoreType.Singbox;
         public EConfigType ConfigType { get; set; } = EConfigType.SOCKS;
-        public ECoreType CoreType { get; set; } = ECoreType.Singbox;
+        public ECoreType CoreType { get => _coreType; set => _coreType = value; }
+        public ECoreType Core { get => _coreType; set => _coreType = value; }
         public string Address { get; set; } = "proxy.example.invalid";
         public int Port { get; set; } = 443;
         public ProtoExtraConfig? ProtoExtra { get; set; }
         public JsonObject? Endpoint { get; set; }
+        public string? EffectiveDns { get; set; }
         public JsonObject Overrides { get; set; } = new();
         public CoreProfileOptions Options { get; set; } = new();
         public object Clone() => MemberwiseClone();
         public string MaskedData() => "synthetic";
     }
-    public sealed class ProtoExtraConfig { public string? Hy2RealmUrl { get; set; } }
+    public sealed class ProtoExtraConfig { public string? Hy2RealmUrl { get; set; } public string? Ports { get; set; } }
     public struct NetRoute
     {
         public static Exception? IPv6Failure;
@@ -213,10 +216,31 @@ namespace Netch.Servers
         public SocksServer() { Address = "127.0.0.1"; Port = 1080; }
         public string? RemoteHostname { get; set; } = "proxy.example.invalid";
         public IReadOnlyList<string>? RemoteHosts { get; set; }
+        public string? RemoteDns { get; set; }
         public string? Username { get; set; }
         public string? Password { get; set; }
         public bool Auth() => !string.IsNullOrEmpty(Username);
         public Task<string> AutoResolveHostnameAsync() => Task.FromResult(Address);
+    }
+    public sealed class MihomoServer : Server
+    {
+        public JsonObject Proxy { get; set; } = new();
+        public MihomoServer() { ConfigType = EConfigType.Mihomo; Core = ECoreType.Mihomo; }
+    }
+    public static class MihomoConfigUtils
+    {
+        public static JsonObject BuildProxy(Server server) => ((MihomoServer)server).Proxy.DeepClone().AsObject();
+    }
+    public static class MihomoProxySupport
+    {
+        public static string? GetString(JsonObject proxy, string key) =>
+            proxy[key] is JsonValue value && value.TryGetValue<string>(out var text) ? text : null;
+        public static int? GetPort(JsonObject proxy)
+        {
+            if (proxy["port"] is not JsonValue value) return null;
+            if (value.TryGetValue<int>(out var port)) return port;
+            return value.TryGetValue<string>(out var text) && int.TryParse(text, out port) ? port : null;
+        }
     }
 }
 namespace Netch.Controllers
@@ -334,24 +358,54 @@ namespace Netch.Utils
         public static IServerController Controller = new ScriptedServerController();
         public static Exception? ValidationFailure;
         public static Server? Validated;
-        public static void Reset() { Controller = new ScriptedServerController(); ValidationFailure = null; Validated = null; }
-        public static ECoreType Resolve(Server server) => server.CoreType;
+        public static ECoreType? ValidatedCore;
+        public static ECoreType? CreatedControllerCore;
+        public static ECoreType? EffectiveOptionsCore;
+        public static ECoreType DefaultCore = ECoreType.Singbox;
+        public static readonly List<ECoreType> ResolvedCores = new();
+        public static void Reset()
+        {
+            Controller = new ScriptedServerController();
+            ValidationFailure = null;
+            Validated = null;
+            ValidatedCore = CreatedControllerCore = EffectiveOptionsCore = null;
+            DefaultCore = ECoreType.Singbox;
+            ResolvedCores.Clear();
+        }
+        public static ECoreType Resolve(Server server)
+        {
+            var core = server.Core == ECoreType.Auto ? DefaultCore : server.Core;
+            ResolvedCores.Add(core);
+            return core;
+        }
         public static void Validate(Server server, ECoreType core)
         {
             Validated = server;
+            ValidatedCore = core;
             if (ValidationFailure != null) throw ValidationFailure;
         }
-        public static IServerController CreateController(Server server) => Controller;
-        public static CoreProfileOptions EffectiveOptions(Server server, ECoreType core) => server.Options;
+        public static IServerController CreateController(Server server)
+        {
+            CreatedControllerCore = Resolve(server);
+            return Controller;
+        }
+        public static CoreProfileOptions EffectiveOptions(Server server, ECoreType core)
+        {
+            EffectiveOptionsCore = core;
+            return server.Options;
+        }
         public static bool IsEndpoint(Server server) => server.Endpoint != null;
     }
     public static class CoreRuntime
     {
         public static Exception? Failure;
+        public static Func<ECoreType, Server, Task>? VerifyHook;
+        public static void Reset() { Failure = null; VerifyHook = null; }
         public static Task VerifyAsync(ECoreType core, Server server)
         {
             RuntimeTrace.Events.Add("core:verify");
-            return Failure == null ? Task.CompletedTask : Task.FromException(Failure);
+            if (Failure != null) return Task.FromException(Failure);
+            return VerifyHook?.Invoke(core, server) ?? Task.CompletedTask;
         }
     }
     public static class SingboxConfigUtils
@@ -366,13 +420,24 @@ namespace Netch.Utils
         private static readonly Dictionary<(string, AddressFamily), IPAddress?> Answers = new();
         private static readonly Dictionary<(string, AddressFamily), Exception> Failures = new();
         public static readonly List<(string Host, AddressFamily Family)> Calls = new();
-        public static void Reset() { Answers.Clear(); Failures.Clear(); Calls.Clear(); }
+        // The resolver passed to each node-address lookup; null means the global behavior.
+        public static readonly List<string?> Resolvers = new();
+        public static void Reset() { Answers.Clear(); Failures.Clear(); Calls.Clear(); Resolvers.Clear(); }
         public static void Answer(string host, string? ipv4, string? ipv6 = null)
         {
             Answers[(host.ToLowerInvariant(), AddressFamily.InterNetwork)] = ipv4 == null ? null : IPAddress.Parse(ipv4);
             Answers[(host.ToLowerInvariant(), AddressFamily.InterNetworkV6)] = ipv6 == null ? null : IPAddress.Parse(ipv6);
         }
         public static void Fail(string host, AddressFamily family, Exception error) => Failures[(host.ToLowerInvariant(), family)] = error;
+        public static Task<IPAddress?[]> LookupServerFamiliesAsync(string hostname, string? dns)
+            => Task.WhenAll(LookupServerAsync(hostname, dns, AddressFamily.InterNetwork),
+                LookupServerAsync(hostname, dns, AddressFamily.InterNetworkV6));
+
+        public static Task<IPAddress?> LookupServerAsync(string hostname, string? dns, AddressFamily family = AddressFamily.Unspecified, int timeout = 3000)
+        {
+            Resolvers.Add(dns);
+            return LookupAsync(hostname, family);
+        }
         public static Task<IPAddress?> LookupAsync(string hostname, AddressFamily family = AddressFamily.Unspecified)
         {
             Calls.Add((hostname, family));

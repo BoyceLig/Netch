@@ -1,0 +1,33 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <AssemblyName>Netch.ConnectivityHarness</AssemblyName>
+    <TargetFramework>net8.0-windows10.0.17763.0</TargetFramework>
+    <UseWindowsForms>true</UseWindowsForms>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <Nullable>enable</Nullable>
+    <PlatformTarget>x64</PlatformTarget>
+    <EnableDefaultCompileItems>false</EnableDefaultCompileItems>
+    <NoWarn>$(NoWarn);MSB3277</NoWarn>
+  </PropertyGroup>
+  <ItemGroup>
+    <PackageReference Include="System.Text.Json" Version="9.0.8" />
+    <PackageReference Include="System.Text.Encoding.CodePages" Version="10.0.3" />
+    <PackageReference Include="System.Collections.Immutable" Version="9.0.8" />
+    <PackageReference Include="System.Reflection.Metadata" Version="9.0.8" />
+    <PackageReference Include="System.CodeDom" Version="10.0.3" />
+    <PackageReference Include="System.Diagnostics.EventLog" Version="10.0.3" />
+    <Compile Include="Program.cs" />
+    <Compile Include="Evidence.cs" />
+    <Compile Include="CoreSession.cs" />
+    <Compile Include="ControlledNetwork.cs" />
+    <Compile Include="LocalFixtures.cs" />
+    <Compile Include="ModeChecks.cs" />
+    <Reference Include="Netch"><HintPath>$(NetchAssemblyPath)</HintPath></Reference>
+    <Reference Include="Serilog"><HintPath>$([System.IO.Path]::GetDirectoryName('$(NetchAssemblyPath)'))\Serilog.dll</HintPath></Reference>
+  </ItemGroup>
+  <Target Name="RequireCommonAssembly" BeforeTargets="ResolveReferences">
+    <Error Condition="'$(NetchAssemblyPath)' == '' Or !Exists('$(NetchAssemblyPath)')"
+           Text="Use Tests/ConnectivityHarness/Run.ps1 with the common isolated Netch.dll." />
+  </Target>
+</Project>

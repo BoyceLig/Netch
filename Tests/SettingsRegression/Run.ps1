@@ -24,13 +24,19 @@ if ([string]::IsNullOrWhiteSpace($AssemblyPath)) {
     $AssemblyPath = Join-Path $appOut 'Netch.dll'
 }
 $AssemblyPath = (Resolve-Path $AssemblyPath).Path
+$assemblyHash = (Get-FileHash -LiteralPath $AssemblyPath -Algorithm SHA256).Hash
 Write-Output "Netch source assembly: $AssemblyPath"
-Write-Output "Netch SHA256: $((Get-FileHash $AssemblyPath -Algorithm SHA256).Hash)"
+Write-Output "Netch SHA256: $assemblyHash"
 
 & dotnet build (Join-Path $PSScriptRoot 'SettingsRegression.csproj') -c Release `
     "-p:NetchAssemblyPath=$AssemblyPath" "-p:BaseIntermediateOutputPath=$testsObj" `
-    "-p:MSBuildProjectExtensionsPath=$testsObj" "-p:OutputPath=$testsOut" '-p:DefaultItemExcludes=obj/**' -v:quiet
+    "-p:MSBuildProjectExtensionsPath=$testsObj" "-p:OutputPath=$testsOut" '-p:EnableDefaultItems=false' -v:quiet
 if ($LASTEXITCODE -ne 0) { throw 'Settings regression harness build failed.' }
+$sandboxAssembly = Join-Path $testsOut 'Netch.dll'
+if (!(Test-Path -LiteralPath $sandboxAssembly -PathType Leaf) -or
+    (Get-FileHash -LiteralPath $sandboxAssembly -Algorithm SHA256).Hash -cne $assemblyHash) {
+    throw 'The settings sandbox does not contain the specified Netch assembly.'
+}
 
 # Only the two real cores are executable by the tests. The cronet companion is
 # copied so VerifyAsync can also inspect the Naive feature without connecting.

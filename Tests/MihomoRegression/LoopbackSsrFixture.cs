@@ -1,8 +1,10 @@
 using System.Buffers.Binary;
 using System.Diagnostics;
 using System.Net;
+using System.Net.NetworkInformation;
 using System.Net.Sockets;
 using System.Security.Cryptography;
+using System.Security.Cryptography.X509Certificates;
 using System.Text;
 using System.Text.Json.Nodes;
 using Netch;
@@ -19,7 +21,7 @@ internal static class LoopbackSsrFixture
     private const string ObfsParam = "fixture-obfs-secret.invalid";
     private const string RejectedCipher = "fixture-unsupported-secret-cipher";
     private const string ReadyLog = "Mihomo SOCKS listener is ready.";
-    private const string FailureLog = "Mihomo reported a startup failure. Check the SSR configuration and local port.";
+    private const string FailureLog = "Mihomo reported a startup failure. Check the proxy node configuration and local port.";
     private static readonly TimeSpan IoTimeout = TimeSpan.FromSeconds(10);
     private static readonly TimeSpan StartTimeout = TimeSpan.FromSeconds(40);
 
@@ -34,8 +36,11 @@ internal static class LoopbackSsrFixture
         var directory = Directory.CreateTempSubdirectory("netch-ssr-regression-");
         var originalTmp = Environment.GetEnvironmentVariable("TMP");
         var originalTemp = Environment.GetEnvironmentVariable("TEMP");
+        var originalOutboundDns = Global.Settings.OutboundDNSs;
         try
         {
+            // The numeric loopback transport fixture requires Mihomo's resolver to be disabled.
+            Global.Settings.OutboundDNSs = [];
             Environment.SetEnvironmentVariable("TMP", directory.FullName);
             Environment.SetEnvironmentVariable("TEMP", directory.FullName);
             Check(string.Equals(Path.TrimEndingDirectorySeparator(Path.GetTempPath()), directory.FullName, StringComparison.OrdinalIgnoreCase),
@@ -44,6 +49,7 @@ internal static class LoopbackSsrFixture
             using var upstream = new LoopbackPair();
             using var destination = new LoopbackPair();
             await CheckConfigurationsAsync(upstream.Port, destination.Port, directory);
+            await CheckTypedProxyConfigsAsync(destination.Port, directory);
             await CheckEarlyCancellationAsync(upstream.Port, destination.Port, directory);
             await CheckPortCollisionAsync(upstream.Port, directory);
             await CheckTransportAndStopAsync(upstream, destination, directory);
@@ -51,6 +57,7 @@ internal static class LoopbackSsrFixture
         }
         finally
         {
+            Global.Settings.OutboundDNSs = originalOutboundDns;
             Environment.SetEnvironmentVariable("TMP", originalTmp);
             Environment.SetEnvironmentVariable("TEMP", originalTemp);
             directory.Delete(recursive: true);
@@ -126,14 +133,14 @@ internal static class LoopbackSsrFixture
         }
         await ExpectRejectedAsync(() => MihomoConfigUtils.GenerateClientConfigAsync(baseline, 0), "explicit local port", "valid local SOCKS port");
         await ExpectRejectedAsync(() => MihomoConfigUtils.GenerateClientConfigAsync(new SocksServer("127.0.0.1", upstreamPort), localPort),
-            "non-SSR node", "ShadowsocksR node is required");
+            "non-Mihomo node", "selected node does not use Mihomo");
 
         // Bypass Netch's field validation after successful generation to exercise rejection by
         // the real core, and the generic diagnostic that replaces its raw parser output.
         var rejected = await MihomoConfigUtils.GenerateClientConfigAsync(baseline, localPort);
         rejected["proxies"]![0]!["cipher"] = RejectedCipher;
         await ExpectRejectedAsync(() => CoreRuntime.ValidateConfigurationAsync(ECoreType.Mihomo, rejected), "core config check",
-            "Mihomo SSR configuration check failed. Check the cipher, protocol and obfuscation options.", exact: true);
+            "Mihomo proxy configuration check failed. Check the node type, endpoint and protocol options.", exact: true);
         CheckTempEmpty(directory, "rejected config check");
     }
 
@@ -174,6 +181,131 @@ internal static class LoopbackSsrFixture
             throw new InvalidOperationException(label + ": the pinned core did not accept the generated config.", error);
         }
         CheckTempEmpty(directory, label);
+    }
+
+    private static async Task CheckTypedProxyConfigsAsync(ushort port, DirectoryInfo directory)
+    {
+        var nodes = new (Server Server, string Type)[]
+        {
+            (new ShadowsocksServer { Address = "127.0.0.1", Port = port, Password = "mihomo-fixture-password", ProtoExtra = new ProtocolExtraItem { SsMethod = "aes-128-gcm" } }, "ss"),
+            (new SocksServer("127.0.0.1", port), "socks5"),
+            (new HttpServer("127.0.0.1", port), "http"),
+            (new VMessServer { Address = "127.0.0.1", Port = port, Password = "11111111-1111-1111-1111-111111111111" }, "vmess"),
+            (new VLESSServer { Address = "127.0.0.1", Port = port, Password = "11111111-1111-1111-1111-111111111111" }, "vless"),
+            (new TrojanServer { Address = "127.0.0.1", Port = port, Password = "mihomo-fixture-password" }, "trojan"),
+            (new Hysteria2Server { Address = "127.0.0.1", Port = port, Password = "mihomo-fixture-password" }, "hysteria2"),
+            (new TUICServer { Address = "127.0.0.1", Port = port, Username = "11111111-1111-1111-1111-111111111111", Password = "mihomo-fixture-password" }, "tuic"),
+            (new AnytlsServer { Address = "127.0.0.1", Port = port, Password = "mihomo-fixture-password" }, "anytls"),
+            (new SnellServer { Address = "127.0.0.1", Port = port, Password = "mihomo-fixture-password" }, "snell"),
+            (new WireGuardServer
+            {
+                Address = "127.0.0.1", Port = port, Password = "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=",
+                ProtoExtra = new ProtocolExtraItem
+                {
+                    WgPublicKey = "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=", WgInterfaceAddress = "10.0.0.2/32"
+                }
+            }, "wireguard")
+        };
+        foreach (var (server, expectedType) in nodes)
+        {
+            server.Core = ECoreType.Mihomo;
+            var config = await MihomoConfigUtils.GenerateClientConfigAsync(server, Global.Settings.Socks5LocalPort);
+            Check(config["proxies"] is JsonArray { Count: 1 } &&
+                  config["proxies"]![0]!["type"]!.GetValue<string>() == expectedType,
+                expectedType + ": the generated configuration contains the mapped proxy type.");
+            try
+            {
+                await CoreRuntime.ValidateConfigurationAsync(ECoreType.Mihomo, config);
+            }
+            catch (MessageException error)
+            {
+                CheckRedacted(error.ToString(), expectedType);
+                throw new InvalidOperationException(expectedType + ": the pinned Mihomo core rejected the typed proxy configuration.", error);
+            }
+            CheckTempEmpty(directory, expectedType);
+        }
+
+        var raw = new MihomoServer { Core = ECoreType.Mihomo };
+        raw.LoadProxy(JsonNode.Parse("{\"name\":\"raw-fixture\",\"type\":\"vmess\",\"server\":\"127.0.0.1\",\"port\":" + port + ",\"uuid\":\"11111111-1111-1111-1111-111111111111\",\"alterId\":0,\"cipher\":\"auto\"}")!.AsObject());
+        var rawConfig = await MihomoConfigUtils.GenerateClientConfigAsync(raw, Global.Settings.Socks5LocalPort);
+        await CoreRuntime.ValidateConfigurationAsync(ECoreType.Mihomo, rawConfig);
+        CheckTempEmpty(directory, "raw vmess proxy");
+
+        foreach (var name in new[] { "DIRECT", "REJECT", "REJECT-DROP", "COMPATIBLE", "PASS", "PASS-RULE", "GLOBAL", "\tDIRECT\t", "x,REJECT", "line\r\nbreak", "🇯🇵 fixture" })
+        {
+            var named = new MihomoServer
+            {
+                Core = ECoreType.Mihomo,
+                Proxy = new JsonObject { ["name"] = name, ["type"] = "socks5", ["server"] = "127.0.0.1", ["port"] = port }
+            };
+            var namedConfig = await MihomoConfigUtils.GenerateClientConfigAsync(named, Global.Settings.Socks5LocalPort);
+            Check(namedConfig["rules"]![0]!.GetValue<string>() == "MATCH," + namedConfig["proxies"]![0]!["name"]!.GetValue<string>(),
+                "The managed MATCH rule must select the effective sanitized proxy name.");
+            await CoreRuntime.ValidateConfigurationAsync(ECoreType.Mihomo, namedConfig);
+            CheckTempEmpty(directory, "reserved or punctuated node name");
+        }
+
+        foreach (var server in new Server[]
+        {
+            new VMessServer { Password = "11111111-1111-1111-1111-111111111111" },
+            new VLESSServer { Password = "11111111-1111-1111-1111-111111111111" },
+            new TrojanServer { Password = "mihomo-fixture-password" }
+        })
+        {
+            server.Core = ECoreType.Mihomo;
+            server.Address = "127.0.0.1";
+            server.Port = port;
+            foreach (var network in CoreCapabilities.AvailableTransports(server.ConfigType, ECoreType.Mihomo))
+            {
+                server.Network = network;
+                server.Path = "/fixture";
+                server.RequestHost = "localhost";
+                var config = await MihomoConfigUtils.GenerateClientConfigAsync(server, Global.Settings.Socks5LocalPort);
+                try
+                {
+                    await CoreRuntime.ValidateConfigurationAsync(ECoreType.Mihomo, config);
+                }
+                catch (MessageException error)
+                {
+                    CheckRedacted(error.ToString(), server.ConfigType + " " + network);
+                    throw new InvalidOperationException(server.ConfigType + " " + network + ": the pinned Mihomo core rejected the transport configuration.", error);
+                }
+                CheckTempEmpty(directory, server.ConfigType + " " + network);
+            }
+        }
+
+        using var masqueClientKey = ECDsa.Create(ECCurve.NamedCurves.nistP256);
+        using var masqueServerKey = ECDsa.Create(ECCurve.NamedCurves.nistP256);
+        var masque = new MihomoServer
+        {
+            Core = ECoreType.Mihomo,
+            Proxy = new JsonObject
+            {
+                ["type"] = "masque", ["server"] = "127.0.0.1", ["port"] = port, ["ip"] = "10.0.0.2",
+                ["private-key"] = Convert.ToBase64String(masqueClientKey.ExportECPrivateKey()),
+                ["public-key"] = Convert.ToBase64String(masqueServerKey.ExportSubjectPublicKeyInfo())
+            }
+        };
+        var masqueConfig = await MihomoConfigUtils.GenerateClientConfigAsync(masque, Global.Settings.Socks5LocalPort);
+        await CoreRuntime.ValidateConfigurationAsync(ECoreType.Mihomo, masqueConfig);
+        CheckTempEmpty(directory, "native MASQUE with ECDSA keys");
+
+        using var caKey = RSA.Create(2048);
+        var request = new CertificateRequest("CN=Mihomo regression CA", caKey, HashAlgorithmName.SHA256, RSASignaturePadding.Pkcs1);
+        request.CertificateExtensions.Add(new X509BasicConstraintsExtension(true, false, 0, true));
+        using var certificate = request.CreateSelfSigned(DateTimeOffset.UtcNow.AddDays(-1), DateTimeOffset.UtcNow.AddDays(1));
+        var openVpn = new MihomoServer
+        {
+            Core = ECoreType.Mihomo,
+            Proxy = new JsonObject
+            {
+                ["type"] = "openvpn", ["server"] = "127.0.0.1", ["port"] = port,
+                ["ca"] = certificate.ExportCertificatePem(), ["username"] = "fixture-user", ["password"] = "fixture-password"
+            }
+        };
+        var openVpnConfig = await MihomoConfigUtils.GenerateClientConfigAsync(openVpn, Global.Settings.Socks5LocalPort);
+        await CoreRuntime.ValidateConfigurationAsync(ECoreType.Mihomo, openVpnConfig);
+        CheckTempEmpty(directory, "native OpenVPN with CA");
     }
 
     private static async Task CheckEarlyCancellationAsync(ushort upstreamPort, ushort localPort, DirectoryInfo directory)
@@ -229,8 +361,7 @@ internal static class LoopbackSsrFixture
             // The test destination is held open but never serves TCP or UDP. Only the
             // fixed-destination synthetic SSR peer knows the replies; direct routing cannot pass.
             var address = AddressHeader(destination.Port);
-            using (var tcpTimeout = new CancellationTokenSource(IoTimeout))
-                await CheckTcpAsync(port, upstream.Tcp, address, tcpTimeout.Token);
+            await CheckTcpWithReadinessRetryAsync(port, upstream.Tcp, address);
             using (var udpTimeout = new CancellationTokenSource(IoTimeout))
                 await CheckUdpAsync(port, upstream.Udp, address, udpTimeout.Token);
             await controller.StopAsync();
@@ -297,7 +428,7 @@ internal static class LoopbackSsrFixture
         var reply = "synthetic TCP reply over multiple cipher blocks"u8.ToArray();
         await stream.WriteAsync(request, token);
 
-        using var transport = await upstream.AcceptTcpClientAsync(token);
+        using var transport = await AcceptUpstreamAsync(upstream, port, token);
         using var wire = transport.GetStream();
         var packet = await ReadAsync(wire, 16 + destination.Length + request.Length, token);
         Check(OpenPacket(packet).AsSpan().SequenceEqual((byte[])[.. destination, .. request]),
@@ -305,6 +436,53 @@ internal static class LoopbackSsrFixture
         await wire.WriteAsync(SealPacket(reply), token);
         Check((await ReadAsync(stream, reply.Length, token)).AsSpan().SequenceEqual(reply), "SOCKS TCP reply did not traverse SSR.");
     }
+
+    private static async Task CheckTcpWithReadinessRetryAsync(ushort port, TcpListener upstream, byte[] destination)
+    {
+        using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(10));
+        while (true)
+        {
+            using var attempt = CancellationTokenSource.CreateLinkedTokenSource(deadline.Token);
+            attempt.CancelAfter(TimeSpan.FromMilliseconds(500));
+            try
+            {
+                await CheckTcpAsync(port, upstream, destination, attempt.Token);
+                return;
+            }
+            catch (MihomoStartupNotReadyException) when (!deadline.IsCancellationRequested)
+            {
+                await Task.Delay(50, deadline.Token);
+            }
+        }
+    }
+
+    private static async Task<TcpClient> AcceptUpstreamAsync(TcpListener upstream, ushort socksPort, CancellationToken token)
+    {
+        var stopwatch = Stopwatch.StartNew();
+        try
+        {
+            return await upstream.AcceptTcpClientAsync(token);
+        }
+        catch (OperationCanceledException error)
+        {
+            // A loopback dial completes in milliseconds. Record what the kernel still holds so a
+            // stalled dial can be told apart from a connection that arrived but was never accepted.
+            var upstreamPort = (ushort)((IPEndPoint)upstream.LocalEndpoint).Port;
+            var states = IPGlobalProperties.GetIPGlobalProperties().GetActiveTcpConnections()
+                .Where(c => c.LocalEndPoint.Port == upstreamPort || c.LocalEndPoint.Port == socksPort ||
+                            c.RemoteEndPoint.Port == upstreamPort || c.RemoteEndPoint.Port == socksPort)
+                .Select(c => $"{c.LocalEndPoint} -> {c.RemoteEndPoint} {c.State}")
+                .ToArray();
+            var detail = $"Mihomo did not connect to the synthetic SSR upstream within {stopwatch.Elapsed.TotalSeconds:0.#} s. " +
+                         $"TCP state at timeout: {(states.Length == 0 ? "none" : string.Join("; ", states))}.";
+            if (states.Length == 0 && stopwatch.Elapsed < TimeSpan.FromSeconds(2))
+                throw new MihomoStartupNotReadyException(detail, error);
+            throw new InvalidOperationException(detail, error);
+        }
+    }
+
+    private sealed class MihomoStartupNotReadyException(string message, Exception innerException)
+        : IOException(message, innerException);
 
     private static async Task CheckUdpAsync(ushort port, UdpClient upstream, byte[] destination, CancellationToken token)
     {

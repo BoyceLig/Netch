@@ -11,9 +11,12 @@ powershell -NoProfile -File Tests/Run.ps1
 .\Tests\Run.ps1 -Suite NodeEditor,Settings -SkipRender
 #>
 param(
-    [ValidateSet('NodeEditor', 'Settings', 'Share', 'Endpoint', 'Xray', 'Singbox', 'Runtime', 'HistoricalApp', 'AioDns', 'Mihomo')]
-    [string[]]$Suite = @('NodeEditor', 'Settings', 'Share', 'Endpoint', 'Xray', 'Singbox', 'Runtime', 'HistoricalApp', 'AioDns', 'Mihomo'),
-    [switch]$SkipRender
+    [ValidateSet('NodeEditor', 'Settings', 'Share', 'Endpoint', 'Xray', 'Singbox', 'Runtime', 'HistoricalApp', 'AioDns', 'Mihomo', 'Dns')]
+    [string[]]$Suite = @('NodeEditor', 'Settings', 'Share', 'Endpoint', 'Xray', 'Singbox', 'Runtime', 'HistoricalApp', 'AioDns', 'Mihomo', 'Dns'),
+    [switch]$SkipRender,
+    [string]$AssemblyPath,
+    [string]$ReportPath,
+    [switch]$ContinueOnFailure
 )
 
 $ErrorActionPreference = 'Stop'
@@ -23,9 +26,28 @@ $appObj = (Join-Path $buildRoot 'app-obj') + [IO.Path]::DirectorySeparatorChar
 $appOut = (Join-Path $buildRoot 'app') + [IO.Path]::DirectorySeparatorChar
 $offlineSource = Join-Path $buildRoot 'offline-source'
 New-Item -ItemType Directory -Path $offlineSource | Out-Null
+if ([string]::IsNullOrWhiteSpace($ReportPath)) { $ReportPath = Join-Path $buildRoot 'summary.json' }
+$ReportPath = [IO.Path]::GetFullPath($ReportPath)
+New-Item -ItemType Directory -Path (Split-Path -Parent $ReportPath) -Force | Out-Null
+$requested = @($Suite | Select-Object -Unique)
+$results = New-Object 'System.Collections.Generic.List[object]'
+$report = [ordered]@{
+    schemaVersion = 1
+    status = 'fail'
+    startedUtc = [DateTime]::UtcNow.ToString('o')
+    completedUtc = $null
+    assemblyPath = $null
+    assemblySha256 = $null
+    sourceFingerprint = $null
+    sourceUnchanged = $false
+    renderEnabled = !$SkipRender
+    artifactRoot = $buildRoot
+    suites = $results
+    error = $null
+}
 
 function Get-SourceFingerprint {
-    $paths = & git -C $repoRoot ls-files --cached --others --exclude-standard -- Netch Tests Other common.props build.ps1
+    $paths = & git -C $repoRoot -c core.quotepath=false ls-files --cached --others --exclude-standard -- Netch Tests Other common.props build.ps1
     if ($LASTEXITCODE -ne 0) { throw 'Could not enumerate the source worktree.' }
     $entries = foreach ($path in ($paths | Sort-Object -Unique)) {
         $fullPath = Join-Path $repoRoot $path
@@ -49,39 +71,77 @@ function Get-SourceFingerprint {
     }
 }
 
-$sourceFingerprint = Get-SourceFingerprint
-Write-Output "Source fingerprint: $sourceFingerprint"
-Write-Output "Build and test artifacts: $buildRoot"
-& dotnet build (Join-Path $repoRoot 'Netch\Netch.csproj') -c Release -p:Platform=x64 `
-    "-p:BaseIntermediateOutputPath=$appObj" "-p:MSBuildProjectExtensionsPath=$appObj" `
-    "-p:OutputPath=$appOut" '-p:DefaultItemExcludes=obj/**' '-p:NuGetAudit=false' `
-    --source $offlineSource -v:quiet
-if ($LASTEXITCODE -ne 0) { throw 'Isolated Netch Release build failed.' }
-$assemblyPath = Join-Path $appOut 'Netch.dll'
-if (!(Test-Path -LiteralPath $assemblyPath -PathType Leaf)) { throw 'The isolated build did not produce Netch.dll.' }
-Write-Output "Netch source assembly: $assemblyPath"
-Write-Output "Netch SHA256: $((Get-FileHash -LiteralPath $assemblyPath -Algorithm SHA256).Hash)"
-
-foreach ($name in ($Suite | Select-Object -Unique)) {
-    $runner = Join-Path $PSScriptRoot "${name}Regression\Run.ps1"
-    if (!(Test-Path -LiteralPath $runner -PathType Leaf)) { throw "Required regression runner is missing: $name" }
-    $parameters = (Get-Command -Name $runner -CommandType ExternalScript).Parameters
-    $arguments = @()
-    if ($parameters.ContainsKey('NetchAssemblyPath')) {
-        $arguments += @('-NetchAssemblyPath', $assemblyPath)
-    } elseif ($parameters.ContainsKey('AssemblyPath')) {
-        $arguments += @('-AssemblyPath', $assemblyPath)
-    } elseif ($name -notin @('Endpoint', 'Runtime', 'AioDns')) {
-        throw "$name must accept the common Netch assembly path before integrated validation."
+try {
+    $sourceFingerprint = Get-SourceFingerprint
+    $report.sourceFingerprint = $sourceFingerprint
+    Write-Output "Source fingerprint: $sourceFingerprint"
+    Write-Output "Build and test artifacts: $buildRoot"
+    if ([string]::IsNullOrWhiteSpace($AssemblyPath)) {
+        & dotnet build (Join-Path $repoRoot 'Netch\Netch.csproj') -c Release -p:Platform=x64 `
+            "-p:BaseIntermediateOutputPath=$appObj" "-p:MSBuildProjectExtensionsPath=$appObj" `
+            "-p:OutputPath=$appOut" '-p:DefaultItemExcludes=obj/**' '-p:NuGetAudit=false' `
+            --source $offlineSource -v:quiet
+        if ($LASTEXITCODE -ne 0) { throw 'Isolated Netch Release build failed.' }
+        $AssemblyPath = Join-Path $appOut 'Netch.dll'
     }
-    if ($name -eq 'NodeEditor' -and !$SkipRender) { $arguments += '-Render' }
-    if ($name -eq 'Settings' -and $SkipRender) { $arguments += '-SkipRender' }
-    Write-Output "Running $name regression"
-    & powershell.exe -NoProfile -ExecutionPolicy Bypass -File $runner @arguments
-    if ($LASTEXITCODE -ne 0) { throw "$name regression failed." }
-}
+    $AssemblyPath = (Resolve-Path -LiteralPath $AssemblyPath).Path
+    $report.assemblyPath = $AssemblyPath
+    $report.assemblySha256 = (Get-FileHash -LiteralPath $AssemblyPath -Algorithm SHA256).Hash
+    Write-Output "Netch source assembly: $AssemblyPath"
+    Write-Output "Netch SHA256: $($report.assemblySha256)"
 
-$after = Get-SourceFingerprint
-if ($after -ne $sourceFingerprint) { throw 'Source or core inputs changed during validation; run the suites again against the completed worktree.' }
-Write-Output "PASS: $($Suite.Count) requested regression suites; unchanged source fingerprint $sourceFingerprint"
-Write-Output "Build and test artifacts: $buildRoot"
+    foreach ($name in $requested) {
+        $started = [DateTime]::UtcNow
+        $suiteOutput = @()
+        $result = [ordered]@{ name = $name; status = 'fail'; durationSeconds = 0; artifactRoots = @(); error = $null }
+        try {
+            $runner = Join-Path $PSScriptRoot "${name}Regression\Run.ps1"
+            if (!(Test-Path -LiteralPath $runner -PathType Leaf)) { throw "Required regression runner is missing: $name" }
+            $parameters = (Get-Command -Name $runner -CommandType ExternalScript).Parameters
+            $arguments = @()
+            if ($parameters.ContainsKey('NetchAssemblyPath')) {
+                $arguments += @('-NetchAssemblyPath', $AssemblyPath)
+            } elseif ($parameters.ContainsKey('AssemblyPath')) {
+                $arguments += @('-AssemblyPath', $AssemblyPath)
+            } elseif ($name -notin @('Endpoint', 'Runtime', 'AioDns')) {
+                throw "$name must accept the common Netch assembly path before integrated validation."
+            }
+            if ($name -eq 'NodeEditor' -and !$SkipRender) { $arguments += '-Render' }
+            if ($name -eq 'Settings' -and $SkipRender) { $arguments += '-SkipRender' }
+            Write-Output "Running $name regression"
+            & powershell.exe -NoProfile -ExecutionPolicy Bypass -File $runner @arguments | Tee-Object -Variable suiteOutput
+            $suiteExitCode = $LASTEXITCODE
+            if ($suiteExitCode -ne 0) { throw "$name regression failed (exit $suiteExitCode)." }
+            $result.status = 'pass'
+        } catch {
+            $result.error = $_.Exception.Message
+            Write-Warning $result.error
+            if (!$ContinueOnFailure) { throw }
+        } finally {
+            $result.artifactRoots = @($suiteOutput | ForEach-Object {
+                if ("$_" -match '^(?:Build and test artifacts|Test artifacts|Artifacts|Evidence):\s*(.+)$') { $matches[1].Trim() }
+            } | Select-Object -Unique)
+            $result.durationSeconds = [Math]::Round(([DateTime]::UtcNow - $started).TotalSeconds, 3)
+            $results.Add($result)
+        }
+    }
+
+    $report.sourceUnchanged = (Get-SourceFingerprint) -eq $sourceFingerprint
+    if (!$report.sourceUnchanged) { throw 'Source or core inputs changed during validation; run the suites again against the completed worktree.' }
+    if (@($results | Where-Object { $_.status -ne 'pass' }).Count -gt 0) { throw 'One or more regression suites failed. See the JSON summary.' }
+    $report.status = 'pass'
+    Write-Output "PASS: $($requested.Count) requested regression suites; unchanged source fingerprint $sourceFingerprint"
+} catch {
+    $report.error = $_.Exception.Message
+    throw
+} finally {
+    foreach ($name in $requested) {
+        if (@($results | Where-Object { $_.name -eq $name }).Count -eq 0) {
+            $results.Add([ordered]@{ name = $name; status = 'skipped'; durationSeconds = 0; artifactRoots = @(); error = 'An earlier failure prevented execution.' })
+        }
+    }
+    $report.completedUtc = [DateTime]::UtcNow.ToString('o')
+    $report | ConvertTo-Json -Depth 8 | Set-Content -LiteralPath $ReportPath -Encoding UTF8
+    Write-Output "Regression summary: $ReportPath"
+    Write-Output "Build and test artifacts: $buildRoot"
+}

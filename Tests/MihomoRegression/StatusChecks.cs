@@ -40,9 +40,12 @@ internal static class StatusChecks
         try
         {
             await DelayStatesAsync();
+            await BackgroundProbesAsync();
             using var form = new MainForm();
             Field<NotifyIcon>(form, "NotifyIcon").Visible = false;
             _ = form.Handle;
+            // Match the delay badge measurement performed during the main form's Load event.
+            Invoke(form, "RecordDelaySize");
             await SelectorRefreshAsync(form);
             await HttpStatesAndIdentityAsync(form);
             await CoreFailureIdentityAsync(form);
@@ -115,12 +118,102 @@ internal static class StatusChecks
         Check(server.DelayState == DelayTestState.Reachable && DelayText(server.Delay) == "23 ms", "The current probe must be allowed to complete.");
     }
 
+    private static async Task BackgroundProbesAsync()
+    {
+        // Periodic tests must refresh the selector without flashing every node
+        // through "testing" or repainting results that did not change. Loopback
+        // ports need no DNS, so name-resolution backoff is armed through reflection.
+        var deferredNames = (System.Collections.Generic.IDictionary<string, long>)typeof(Server).GetField("DeferredNames", StaticPrivate)!.GetValue(null)!;
+        var server = new ShadowsocksRServer { Address = "127.0.0.1", Port = 1 };
+        var notifications = 0;
+        var testing = 0;
+        server.DelayChanged += (_, _) =>
+        {
+            Interlocked.Increment(ref notifications);
+            if (server.DelayState == DelayTestState.Testing)
+                Interlocked.Increment(ref testing);
+        };
+        Global.Settings.Server.Add(server);
+        deferredNames.Clear();
+        try
+        {
+            await server.PingAsync();
+            Check(server.DelayState == DelayTestState.Unreachable && notifications == 2 && testing == 1,
+                "A manual probe of a closed loopback port must publish testing once and then unreachable.");
+
+            var unchanged = await server.PingAsync(background: true);
+            Check(unchanged == -2 && server.DelayState == DelayTestState.Unreachable && notifications == 2 && testing == 1,
+                "A periodic probe with an unchanged result must not publish testing or notify the selector.");
+
+            using (var listener = new TcpListener(IPAddress.Loopback, 0))
+            {
+                listener.Start();
+                server.Port = ((IPEndPoint)listener.LocalEndpoint).Port;
+                var changed = await server.PingAsync(background: true);
+                Check(changed is >= 0 and < 1000 && server.DelayState == DelayTestState.Reachable && notifications == 3 && testing == 1,
+                    "A periodic probe must publish a changed result without publishing testing.");
+            }
+
+            typeof(Server).GetMethod("DeferNameResolution", StaticPrivate)!.Invoke(null, ["127.0.0.1", null]);
+            typeof(Server).GetMethod("DeferNameResolution", StaticPrivate)!.Invoke(null, ["127.0.0.1", "223.5.5.5"]);
+            Check(deferredNames.ContainsKey("127.0.0.1") && deferredNames.ContainsKey("127.0.0.1|223.5.5.5"),
+                "A node that resolves the same name through its own DNS must keep a separate backoff entry.");
+            deferredNames.Remove("127.0.0.1|223.5.5.5");
+            using (var listener = new TcpListener(IPAddress.Loopback, 0))
+            {
+                listener.Start();
+                server.Port = ((IPEndPoint)listener.LocalEndpoint).Port;
+                var skipped = await server.PingAsync(background: true);
+                Check(skipped is >= 0 && server.DelayState == DelayTestState.Reachable && notifications == 3,
+                    "Periodic probes must skip a name that just failed to resolve.");
+            }
+
+            await server.PingAsync();
+            Check(server.DelayState == DelayTestState.Unreachable && notifications == 5 && testing == 2 && !deferredNames.ContainsKey("127.0.0.1"),
+                "Manual probes must ignore the backoff, and a resolved name must clear it.");
+
+            deferredNames["127.0.0.1"] = Environment.TickCount64 - 1;
+            using (var listener = new TcpListener(IPAddress.Loopback, 0))
+            {
+                listener.Start();
+                server.Port = ((IPEndPoint)listener.LocalEndpoint).Port;
+                var expired = await server.PingAsync(background: true);
+                Check(expired is >= 0 and < 1000 && server.DelayState == DelayTestState.Reachable && notifications == 6 && testing == 2 && !deferredNames.ContainsKey("127.0.0.1"),
+                    "An expired backoff must be discarded and let periodic probes through.");
+            }
+
+            // The timer callback owns the periodic path, so it must start a silent test too.
+            var updateTick = typeof(DelayTestHelper).GetMethod("UpdateTick", StaticPrivate, null, [typeof(int), typeof(bool)], null)!;
+            DelayTestHelper.Enabled = true;
+            try
+            {
+                updateTick.Invoke(null, [1, false]);
+                var deadline = DateTime.UtcNow.AddSeconds(5);
+                while (notifications < 7 && DateTime.UtcNow < deadline)
+                    await Task.Delay(15);
+            }
+            finally
+            {
+                DelayTestHelper.Enabled = false;
+            }
+
+            // Every listener is closed again, so the silent timer test changes the result once.
+            Check(server.DelayState == DelayTestState.Unreachable && notifications == 7 && testing == 2,
+                "The delay timer must run silent tests that publish only changed results.");
+        }
+        finally
+        {
+            Global.Settings.Server.Clear();
+            deferredNames.Clear();
+        }
+    }
+
     private static async Task SelectorRefreshAsync(MainForm form)
     {
         var server = new ShadowsocksRServer { Address = "", Port = 1 };
         Global.Settings.Server.Add(server);
         Invoke(form, "LoadServers");
-        var selector = Field<ComboBox>(form, "ServerComboBox");
+        var selector = Field<SearchableSelector>(form, "ServerComboBox");
         _ = selector.Handle;
         var refreshed = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
         InvalidateEventHandler invalidate = (_, _) => refreshed.TrySetResult(true);
@@ -129,7 +222,8 @@ internal static class StatusChecks
         {
             await Task.Run(() => server.PingAsync());
             await refreshed.Task.WaitAsync(TimeSpan.FromSeconds(3));
-            Check(selector.Items.Count == 1 && ReferenceEquals(selector.Items[0], server), "Background delay refresh must preserve selector objects and selection.");
+            Check(selector.FilteredItems.Count == 1 && ReferenceEquals(selector.FilteredItems[0], server)
+                && ReferenceEquals(selector.SelectedItem, server), "Background delay refresh must preserve filtered candidates, selector objects and selection.");
             Check(server.DelayState == DelayTestState.Unreachable, "Background delay result must reach the normal node selector.");
         }
         finally { selector.Invalidated -= invalidate; }
@@ -199,6 +293,10 @@ internal static class StatusChecks
 
         var release = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
         current.StopGate = release.Task;
+        // The report must apply its status update on the UI thread before it returns. A report that
+        // resumed on a worker thread would only queue that update, so keep the label's change history.
+        var labelHistory = new System.Collections.Generic.List<string>();
+        label.TextChanged += (_, _) => labelHistory.Add(label.Text ?? string.Empty);
         SetState(form, State.Starting);
         var uiGeneration = Field<long>(form, "_connectionUiGeneration");
         var report = Task.Run(() => form.ReportCoreFailureAsync(current, "fixture core failed"));
@@ -208,8 +306,9 @@ internal static class StatusChecks
         var duplicateStop = form.StopAsync(current);
         release.SetResult(true);
         await Task.WhenAll(report, duplicateStop).WaitAsync(TimeSpan.FromSeconds(3));
+        var stopTask = Field<Task<bool>>(form, "_stopTask")!;
         Check(current.Stops == 1 && form.State == State.Stopped && MainController.ServerController == null && (label.Text ?? "").Contains("fixture core failed", StringComparison.Ordinal),
-            "Current core failure must marshal to the UI, share pending cleanup and report the error after stop.");
+            $"Current core failure must marshal to the UI, share pending cleanup and report the error after stop. Stops={current.Stops}, State={form.State}, ControllerCleared={MainController.ServerController == null}, StopTask={stopTask.Status}:{stopTask.Result}, DuplicateStop={duplicateStop.Result}, UiGeneration={uiGeneration}->{Field<long>(form, "_connectionUiGeneration")}, Label history={string.Join(" | ", labelHistory)}");
         current = SeedConnection(form, 1);
         before = label.Text;
         await form.ReportCoreFailureAsync(old, "late old failure");
