@@ -65,7 +65,8 @@ public class MihomoController : Guard, IServerController
             if (Instance.HasExited)
                 throw new MessageException(i18N.Translate("Mihomo stopped before the SOCKS listener was ready."));
             _ = MonitorCoreAsync();
-            return new SocksServer(IPAddress.Loopback.ToString(), this.Socks5LocalPort(), server.Address);
+            return new SocksServer(IPAddress.Loopback.ToString(), this.Socks5LocalPort(),
+                CoreConnectionTargets.GetPingTarget(server)?.Host ?? server.Address);
         }
         catch (Exception error)
         {
@@ -79,7 +80,7 @@ public class MihomoController : Guard, IServerController
                 throw new MessageException(i18N.Translate("Mihomo startup was canceled."));
             if (error is MessageException)
                 throw;
-            throw new MessageException(i18N.Translate("Mihomo could not be started. Check the SSR configuration and core files."));
+            throw new MessageException(i18N.Translate("Mihomo could not be started. Check the proxy node configuration and core files."));
         }
         finally
         {
@@ -97,7 +98,7 @@ public class MihomoController : Guard, IServerController
             await StopAsync().ConfigureAwait(false);
             if (ReferenceEquals(MainController.ServerController, this))
                 await Global.MainForm.ReportCoreFailureAsync(this,
-                    "Mihomo stopped unexpectedly. Check the SSR configuration and restart the connection.").ConfigureAwait(false);
+                    "Mihomo stopped unexpectedly. Check the proxy node configuration and restart the connection.").ConfigureAwait(false);
         }
         catch (OperationCanceledException) when (_lifetimeToken.IsCancellationRequested) { }
         catch (Exception error)
@@ -141,7 +142,7 @@ public class MihomoController : Guard, IServerController
         if (StartedKeywords.Any(keyword => line.Contains(keyword, StringComparison.Ordinal)))
             return "Mihomo SOCKS listener is ready.";
         if (FailedKeywords.Any(keyword => line.Contains(keyword, StringComparison.Ordinal)))
-            return "Mihomo reported a startup failure. Check the SSR configuration and local port.";
+            return "Mihomo reported a startup failure. Check the proxy node configuration and local port.";
         return null;
     }
 

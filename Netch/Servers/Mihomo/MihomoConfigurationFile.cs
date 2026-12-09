@@ -1,10 +1,17 @@
 using System.Text;
 using System.Text.Json.Nodes;
+using System.Text.RegularExpressions;
 
 namespace Netch.Servers;
 
 internal sealed class MihomoConfigurationFile : IAsyncDisposable
 {
+    // Mihomo reads this JSON as YAML. The YAML parser rejects UTF-16 surrogate
+    // escapes, but accepts the equivalent UTF-8 code point. Consume escaped
+    // backslashes as pairs so literal \u sequences in credentials stay literal.
+    private static readonly Regex UnicodeEscapes = new(
+        @"\\\\|\\u([dD][89aAbB][0-9a-fA-F]{2})\\u([dD][c-fC-F][0-9a-fA-F]{2})",
+        RegexOptions.CultureInvariant);
     private int _disposed;
 
     private MihomoConfigurationFile(string directoryPath)
@@ -21,7 +28,17 @@ internal sealed class MihomoConfigurationFile : IAsyncDisposable
         var configuration = new MihomoConfigurationFile(Directory.CreateTempSubdirectory("netch-mihomo-").FullName);
         try
         {
-            await File.WriteAllTextAsync(configuration.FilePath, root.ToJsonString(), new UTF8Encoding(false), cancellationToken);
+            if (root["dns"]?["fallback"] is JsonArray { Count: > 0 } &&
+                root["dns"]?["fallback-filter"]?["geoip"]?.ToString() != "false")
+            {
+                var countryDatabase = Path.Combine(Global.NetchDir, "bin", "GeoLite2-Country.mmdb");
+                if (File.Exists(countryDatabase))
+                    File.Copy(countryDatabase, Path.Combine(configuration.DirectoryPath, "Country.mmdb"));
+            }
+            var text = UnicodeEscapes.Replace(root.ToJsonString(), match => match.Groups[1].Success
+                ? new string([(char)Convert.ToInt32(match.Groups[1].Value, 16), (char)Convert.ToInt32(match.Groups[2].Value, 16)])
+                : match.Value);
+            await File.WriteAllTextAsync(configuration.FilePath, text, new UTF8Encoding(false), cancellationToken);
             return configuration;
         }
         catch

@@ -18,4 +18,5 @@ public enum EConfigType
     OpenVPN,
     OpenConnect,
     ShadowsocksR,
+    Mihomo,
 }

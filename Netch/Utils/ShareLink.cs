@@ -12,7 +12,11 @@ public static class ShareLink
 {
     public static string GetShareLink(Server server)
     {
-        if (server.Core != ECoreType.Auto || HasCoreOptions(server.XrayOptions) || HasCoreOptions(server.SingboxOptions))
+        if (server.Core != ECoreType.Auto || server.SubscriptionDns != null || server.ClashProxy != null ||
+            server.ClashDnsProfile is { Count: > 0 } || server.DnsServers is { Count: > 0 } ||
+            server.TcpKeepAlive != null || server.TcpKeepAliveIdle != null ||
+            server.TcpKeepAliveInterval != null || server.MihomoOptions is { Count: > 0 } ||
+            HasCoreOptions(server.XrayOptions) || HasCoreOptions(server.SingboxOptions))
             return GetNetchLink(server);
 
         return ServerHelper.GetUtilByTypeName(server.ConfigType.ToString()).GetShareLink(server);
@@ -184,7 +188,9 @@ public static class ShareLink
             WireGuardUtil.MigrateLegacyPublicKey(server);
         }
 
-        if (!HasLegacyConnection(server) && !HasNativeConnection(server))
+        if (server is MihomoServer)
+            MihomoProxySupport.Validate(MihomoConfigUtils.BuildProxy(server));
+        else if (!HasLegacyConnection(server) && !HasNativeConnection(server))
             throw new FormatException();
         return server;
     }

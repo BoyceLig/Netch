@@ -1,7 +1,10 @@
 ﻿using Netch.Enums;
 using Netch.Servers;
 using Netch.Utils;
+using System.Collections.Concurrent;
+using System.Net;
 using System.Net.Sockets;
+using System.Text.Json.Nodes;
 using System.Text.Json.Serialization;
 
 namespace Netch.Models;
@@ -21,6 +24,13 @@ public abstract class Server : ICloneable
     private int _lastCompletedDelay = -1;
     private int _pingGeneration;
     private object _delayLock = new();
+
+    /// <summary>
+    ///     后台测速中解析失败的主机名，以及允许后台再次解析的时间（TickCount64）。
+    /// </summary>
+    private static readonly ConcurrentDictionary<string, long> DeferredNames = new(StringComparer.OrdinalIgnoreCase);
+
+    private const long NameResolutionBackoffMilliseconds = 60_000;
 
     /// <summary>
     ///     Direct TCP/ICMP delay in milliseconds, or a legacy negative state code.
@@ -75,6 +85,56 @@ public abstract class Server : ICloneable
     public string EchConfigList { get; set; }
     public string EchForceQuery { get; set; }
 
+    /// <summary>
+    ///     从 Clash 订阅中提取、用于解析节点服务器地址的 DNS；为空表示订阅没有提供
+    /// </summary>
+    public string? SubscriptionDns { get; set; }
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public JsonObject? ClashProxy { get; set; }
+
+    /// <summary>
+    ///     Clash 订阅根级的全量 dns 配置与 hosts 映射快照。结构为
+    ///     { "dns": {…}, "hosts": {…} }，在全局「导入订阅 DNS」开启时注入核心运行配置。
+    ///     仅当对单节点有意义时保存；分流规则、策略组、TUN 监听等不进入。
+    /// </summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public JsonObject? ClashDnsProfile { get; set; }
+
+    /// <summary>
+    ///     节点级 DNS 服务器列表。非空时优先于订阅快照与全局设置；为空表示节点没有自己的 DNS，
+    ///     由公共解析层决定使用订阅快照或全局 DNS。
+    /// </summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public List<string>? DnsServers { get; set; }
+
+    /// <summary>节点级 TCP 保活覆盖；null 表示跟随全局设置，非 null 时覆盖全局。</summary>
+    public bool? TcpKeepAlive { get; set; }
+    public int? TcpKeepAliveIdle { get; set; }
+    public int? TcpKeepAliveInterval { get; set; }
+
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public JsonObject? MihomoOptions { get; set; }
+
+    /// <summary>
+    ///     解析节点服务器地址所用的 DNS。优先节点级 DNS，其次订阅自带 DNS；
+    ///     开启 DNS 覆写时跳过订阅 DNS，仍优先使用手填 DNS。
+    /// </summary>
+    [JsonIgnore]
+    public string? EffectiveDns
+    {
+        get
+        {
+            if (DnsServers is { Count: > 0 })
+            {
+                var supported = DnsServers.Select(ClashDnsAddress.Normalize).OfType<string>()
+                    .Where(DnsUtils.IsSupportedNodeDns).Distinct(StringComparer.OrdinalIgnoreCase).ToList();
+                if (supported.Count > 0)
+                    return string.Join(", ", supported);
+            }
+            return Global.Settings.DnsOverride ? null : SubscriptionDns.NullIfEmpty()?.Trim();
+        }
+    }
+
     public ProtocolExtraItem ProtoExtra { get; set; } = new ProtocolExtraItem();
 
     public ECoreType Core { get; set; } = ECoreType.Auto;
@@ -102,6 +162,12 @@ public abstract class Server : ICloneable
         copy.ProtoExtra = ProtoExtra is null ? new ProtocolExtraItem() : ProtoExtra with { };
         copy.XrayOptions = XrayOptions?.Clone() ?? new CoreProfileOptions();
         copy.SingboxOptions = SingboxOptions?.Clone() ?? new CoreProfileOptions();
+        copy.ClashProxy = ClashProxy?.DeepClone().AsObject();
+        copy.ClashDnsProfile = ClashDnsProfile?.DeepClone().AsObject();
+        copy.DnsServers = DnsServers != null ? new List<string>(DnsServers) : null;
+        copy.MihomoOptions = MihomoOptions?.DeepClone().AsObject();
+        if (copy is MihomoServer mihomo)
+            mihomo.CloneProxy();
         return copy;
     }
 
@@ -115,7 +181,7 @@ public abstract class Server : ICloneable
 
         var shortName = ServerHelper.GetUtilByTypeName(ConfigType.ToString()).ShortName;
 
-        return $"[{shortName}][{Group}] {remark}";
+        return $"[{Group}][{shortName}] {remark}";
     }
 
     public abstract string MaskedData();
@@ -123,23 +189,39 @@ public abstract class Server : ICloneable
     /// <summary>
     ///     测试延迟
     /// </summary>
+    /// <param name="background">定时触发的后台测试：不发布“测试中”，刚解析失败的主机名暂时跳过</param>
     /// <returns>延迟</returns>
-    public async Task<int> PingAsync(CancellationToken cancellationToken = default)
+    public async Task<int> PingAsync(CancellationToken cancellationToken = default, bool background = false)
     {
         cancellationToken.ThrowIfCancellationRequested();
         int generation;
         lock (_delayLock)
             generation = ++_pingGeneration;
-        UpdateDelay(generation, -3);
+        // Periodic tests keep the last result on screen instead of flashing
+        // every node through "testing" on each tick.
+        if (!background)
+            UpdateDelay(generation, -3);
 
         try
         {
             var target = CoreConnectionTargets.GetPingTarget(this);
             if (target == null)
                 return Complete(-2);
-            var destination = await DnsUtils.LookupAsync(hostname: target.Host, dns: Global.Settings.OutboundDNS).WaitAsync(cancellationToken);
+            var dns = EffectiveDns;
+            if (background && IsNameResolutionDeferred(target.Host, dns))
+            {
+                RestoreDelay(generation);
+                return Delay;
+            }
+
+            var destination = await DnsUtils.LookupServerAsync(hostname: target.Host, dns: dns).WaitAsync(cancellationToken);
             if (destination == null)
+            {
+                DeferNameResolution(target.Host, dns);
                 return Complete(-2);
+            }
+
+            DeferredNames.TryRemove(ResolutionKey(target.Host, dns), out _);
 
             const int timeout = 1000;
             var tcping = Global.Settings.ServerTCPing;
@@ -147,13 +229,13 @@ public abstract class Server : ICloneable
             if (tcping && port is < 1 or > 65535)
                 return Complete(-2);
 
-            async Task<int> PingCoreAsync()
+            async Task<int> PingCoreAsync(IPAddress address)
             {
                 try
                 {
                     return tcping
-                        ? await Utils.Utils.TCPingAsync(destination, port, timeout, cancellationToken)
-                        : await Utils.Utils.ICMPingAsync(destination, timeout);
+                        ? await Utils.Utils.TCPingAsync(address, port, timeout, cancellationToken)
+                        : await Utils.Utils.ICMPingAsync(address, timeout);
                 }
                 catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
                 {
@@ -167,7 +249,19 @@ public abstract class Server : ICloneable
 
             // Take the best of three direct probes; no proxy/authentication test
             // is implied by a reachable TCP port or an ICMP reply.
-            var results = await Task.WhenAll(PingCoreAsync(), PingCoreAsync(), PingCoreAsync()).WaitAsync(cancellationToken);
+            Task<int[]> ProbeAsync(IPAddress address) =>
+                Task.WhenAll(PingCoreAsync(address), PingCoreAsync(address), PingCoreAsync(address)).WaitAsync(cancellationToken);
+
+            var results = await ProbeAsync(destination);
+            if (tcping && results.All(result => result < 0 || result >= timeout) &&
+                DnsUtils.InvalidateAddress(target.Host, destination, dns))
+            {
+                var refreshed = await DnsUtils.LookupServerAsync(target.Host, dns).WaitAsync(cancellationToken);
+                if (refreshed != null && !refreshed.Equals(destination))
+                    results = await ProbeAsync(refreshed);
+                if (refreshed != null && results.All(result => result < 0 || result >= timeout))
+                    DnsUtils.InvalidateAddress(target.Host, refreshed, dns);
+            }
             cancellationToken.ThrowIfCancellationRequested();
             var succeeded = results.Where(r => r >= 0 && r < timeout).ToArray();
             return Complete(succeeded.Length > 0 ? succeeded.Min() : results.Any(r => r >= timeout || r == -2) ? -2 : -4);
@@ -211,13 +305,33 @@ public abstract class Server : ICloneable
     {
         lock (_delayLock)
         {
-            if (generation != _pingGeneration)
+            // An unchanged result must not repaint the selector on every periodic test.
+            if (generation != _pingGeneration || _delay == delay)
                 return;
             Volatile.Write(ref _delay, delay);
             if (delay != -3)
                 _lastCompletedDelay = delay;
         }
         DelayChanged?.Invoke(this, EventArgs.Empty);
+    }
+
+    // Nodes that resolve the same host through different DNS servers must not share a backoff entry.
+    private static string ResolutionKey(string host, string? dns) => dns.IsNullOrEmpty() ? host : $"{host}|{dns}";
+
+    private static bool IsNameResolutionDeferred(string host, string? dns)
+    {
+        var key = ResolutionKey(host, dns);
+        if (!DeferredNames.TryGetValue(key, out var retryAfter))
+            return false;
+        if (Environment.TickCount64 < retryAfter)
+            return true;
+        DeferredNames.TryRemove(new KeyValuePair<string, long>(key, retryAfter));
+        return false;
+    }
+
+    private static void DeferNameResolution(string host, string? dns)
+    {
+        DeferredNames[ResolutionKey(host, dns)] = Environment.TickCount64 + NameResolutionBackoffMilliseconds;
     }
 
     public List<string>? GetAlpn()
