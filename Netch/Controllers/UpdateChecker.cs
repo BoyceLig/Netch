@@ -15,7 +15,7 @@ public static class UpdateChecker
     public const string Name = @"Netch";
     public const string Copyright = @"Copyright © 2019 - 2026";
 
-    public const string AssemblyVersion = @"1.9.11";
+    public const string AssemblyVersion = @"2.0.0";
     private const string Suffix = @"";
 
     public static readonly string Version = $"{AssemblyVersion}{(string.IsNullOrEmpty(Suffix) ? "" : $"-{Suffix}")}";
@@ -42,7 +42,9 @@ public static class UpdateChecker
             var updater = new GitHubRelease(Owner, Repo);
             var url = updater.AllReleaseUrl;
 
-            var (_, json) = await WebUtil.DownloadStringAsync(url);
+            var (status, json) = await DownloadReleasesAsync(url);
+            if (status != HttpStatusCode.OK)
+                throw new HttpRequestException($"GitHub returned HTTP {(int)status}.", null, status);
 
             var releases = JsonSerializer.Deserialize<List<Release>>(json);
             ArgumentNullException.ThrowIfNull(releases);
@@ -61,12 +63,26 @@ public static class UpdateChecker
         }
         catch (Exception e)
         {
-            if (e is WebException)
-                Log.Warning(e, "Get releases failed");
+            if (e is HttpRequestException or IOException or OperationCanceledException or WebException)
+                Log.Warning("Could not check for updates: {Reason}", e.GetBaseException().Message);
             else
                 Log.Error(e, "Get releases error");
 
             NewVersionFoundFailed?.Invoke(null, EventArgs.Empty);
+        }
+    }
+
+    private static async Task<(HttpStatusCode, string)> DownloadReleasesAsync(string url)
+    {
+        try
+        {
+            return await WebUtil.DownloadStringAsync(url);
+        }
+        catch (Exception e) when (e is HttpRequestException { StatusCode: null } or IOException or OperationCanceledException)
+        {
+            // A short-lived transport failure can interrupt TLS before GitHub responds.
+            await Task.Delay(750);
+            return await WebUtil.DownloadStringAsync(url);
         }
     }
 
