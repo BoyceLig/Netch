@@ -15,8 +15,17 @@ public sealed class SnellUtil : SingboxUtilBase, IServerUtil
     public string[] UriScheme { get; } = [];
     public Type ServerType { get; } = typeof(SnellServer);
 
-    public void Edit(Server server) => new SnellForm((SnellServer)server).ShowDialog();
-    public void Create() => new SnellForm().ShowDialog();
+    public void Edit(Server server)
+    {
+        using var form = new SnellForm((SnellServer)server);
+        form.ShowDialog();
+    }
+
+    public void Create()
+    {
+        using var form = new SnellForm();
+        form.ShowDialog();
+    }
     public string GetShareLink(Server server) => ShareLink.GetNetchLink(server);
     public IServerController GetController() => new SingboxController();
     public IEnumerable<Server> ParseUri(string text) => [];

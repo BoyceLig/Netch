@@ -14,8 +14,17 @@ public sealed class NaiveUtil : SingboxUtilBase, IServerUtil
     public string[] UriScheme { get; } = ["naive", "naive+https", "naive+quic"];
     public Type ServerType { get; } = typeof(NaiveServer);
 
-    public void Edit(Server s) => new SingboxServerForm(s, EConfigType.Naive).ShowDialog();
-    public void Create() => new SingboxServerForm(null, EConfigType.Naive).ShowDialog();
+    public void Edit(Server s)
+    {
+        using var form = new SingboxServerForm(s, EConfigType.Naive);
+        form.ShowDialog();
+    }
+
+    public void Create()
+    {
+        using var form = new SingboxServerForm(null, EConfigType.Naive);
+        form.ShowDialog();
+    }
 
     public string GetShareLink(Server s)
     {

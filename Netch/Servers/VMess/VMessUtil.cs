@@ -22,12 +22,14 @@ public class VMessUtil : ServerUtilBase, IServerUtil
 
     public void Edit(Server s)
     {
-        new VMessForm((VMessServer)s).ShowDialog();
+        using var form = new VMessForm((VMessServer)s);
+        form.ShowDialog();
     }
 
     public void Create()
     {
-        new VMessForm().ShowDialog();
+        using var form = new VMessForm();
+        form.ShowDialog();
     }
 
     public string GetShareLink(Server s)

@@ -22,12 +22,14 @@ public class WireGuardUtil : ServerUtilBase, IServerUtil
 
     public void Edit(Server s)
     {
-        new WireGuardForm((WireGuardServer)s).ShowDialog();
+        using var form = new WireGuardForm((WireGuardServer)s);
+        form.ShowDialog();
     }
 
     public void Create()
     {
-        new WireGuardForm().ShowDialog();
+        using var form = new WireGuardForm();
+        form.ShowDialog();
     }
 
     public string GetShareLink(Server s)

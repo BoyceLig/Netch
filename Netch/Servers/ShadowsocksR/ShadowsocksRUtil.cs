@@ -20,8 +20,17 @@ public sealed class ShadowsocksRUtil : ServerUtilBase, IServerUtil
     public string[] UriScheme { get; } = ["ssr"];
     public Type ServerType => typeof(ShadowsocksRServer);
 
-    public void Edit(Server server) => new ShadowsocksRForm((ShadowsocksRServer)server).ShowDialog();
-    public void Create() => new ShadowsocksRForm().ShowDialog();
+    public void Edit(Server server)
+    {
+        using var form = new ShadowsocksRForm((ShadowsocksRServer)server);
+        form.ShowDialog();
+    }
+
+    public void Create()
+    {
+        using var form = new ShadowsocksRForm();
+        form.ShowDialog();
+    }
     public IServerController GetController() => CoreCapabilities.CreateController(new ShadowsocksRServer());
 
     public string GetShareLink(Server server)

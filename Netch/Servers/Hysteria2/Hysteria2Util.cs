@@ -22,12 +22,14 @@ public class Hysteria2Util : ServerUtilBase, IServerUtil
 
     public void Edit(Server s)
     {
-        new Hysteria2Form((Hysteria2Server)s).ShowDialog();
+        using var form = new Hysteria2Form((Hysteria2Server)s);
+        form.ShowDialog();
     }
 
     public void Create()
     {
-        new Hysteria2Form().ShowDialog();
+        using var form = new Hysteria2Form();
+        form.ShowDialog();
     }
 
     //hysteria2://letmein@example.com:123,5000-6000/?insecure=1&obfs=salamander&obfs-password=gawrgura&pinSHA256=deadbeef&sni=real.example.com

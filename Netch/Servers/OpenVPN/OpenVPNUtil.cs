@@ -14,8 +14,17 @@ public sealed class OpenVPNUtil : SingboxUtilBase, IServerUtil
     public string[] UriScheme { get; } = [];
     public Type ServerType { get; } = typeof(OpenVPNServer);
 
-    public void Edit(Server server) => new EndpointServerForm(server, EConfigType.OpenVPN).ShowDialog();
-    public void Create() => new EndpointServerForm(null, EConfigType.OpenVPN).ShowDialog();
+    public void Edit(Server server)
+    {
+        using var form = new EndpointServerForm(server, EConfigType.OpenVPN);
+        form.ShowDialog();
+    }
+
+    public void Create()
+    {
+        using var form = new EndpointServerForm(null, EConfigType.OpenVPN);
+        form.ShowDialog();
+    }
     public string GetShareLink(Server server) => ShareLink.GetNetchLink(server);
     public IServerController GetController() => new SingboxController();
     public IEnumerable<Server> ParseUri(string text) => [];

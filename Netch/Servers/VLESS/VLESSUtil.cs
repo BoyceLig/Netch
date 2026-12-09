@@ -22,12 +22,14 @@ public class VLESSUtil : ServerUtilBase, IServerUtil
 
     public void Edit(Server s)
     {
-        new VLESSForm((VLESSServer)s).ShowDialog();
+        using var form = new VLESSForm((VLESSServer)s);
+        form.ShowDialog();
     }
 
     public void Create()
     {
-        new VLESSForm().ShowDialog();
+        using var form = new VLESSForm();
+        form.ShowDialog();
     }
 
     public string GetShareLink(Server s)

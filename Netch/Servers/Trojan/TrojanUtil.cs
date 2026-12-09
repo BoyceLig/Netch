@@ -22,12 +22,14 @@ public class TrojanUtil : ServerUtilBase, IServerUtil
 
     public void Edit(Server s)
     {
-        new TrojanForm((TrojanServer)s).ShowDialog();
+        using var form = new TrojanForm((TrojanServer)s);
+        form.ShowDialog();
     }
 
     public void Create()
     {
-        new TrojanForm().ShowDialog();
+        using var form = new TrojanForm();
+        form.ShowDialog();
     }
 
     public string GetShareLink(Server s)

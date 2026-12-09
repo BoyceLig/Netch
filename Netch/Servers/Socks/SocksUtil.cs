@@ -21,12 +21,14 @@ public class SocksUtil : ServerUtilBase, IServerUtil
 
     public void Edit(Server s)
     {
-        new SocksForm((SocksServer)s).ShowDialog();
+        using var form = new SocksForm((SocksServer)s);
+        form.ShowDialog();
     }
 
     public void Create()
     {
-        new SocksForm().ShowDialog();
+        using var form = new SocksForm();
+        form.ShowDialog();
     }
 
     public string GetShareLink(Server s)

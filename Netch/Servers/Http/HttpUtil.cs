@@ -22,12 +22,14 @@ public class HttpUtil : ServerUtilBase, IServerUtil
 
     public void Edit(Server s)
     {
-        new HttpForm((HttpServer)s).ShowDialog();
+        using var form = new HttpForm((HttpServer)s);
+        form.ShowDialog();
     }
 
     public void Create()
     {
-        new HttpForm().ShowDialog();
+        using var form = new HttpForm();
+        form.ShowDialog();
     }
 
     public string GetShareLink(Server s)

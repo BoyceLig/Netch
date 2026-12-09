@@ -14,8 +14,17 @@ public sealed class MASQUEUtil : SingboxUtilBase, IServerUtil
     public string[] UriScheme { get; } = ["masque"];
     public Type ServerType { get; } = typeof(MASQUEServer);
 
-    public void Edit(Server s) => new SingboxServerForm(s, EConfigType.MASQUE).ShowDialog();
-    public void Create() => new SingboxServerForm(null, EConfigType.MASQUE).ShowDialog();
+    public void Edit(Server s)
+    {
+        using var form = new SingboxServerForm(s, EConfigType.MASQUE);
+        form.ShowDialog();
+    }
+
+    public void Create()
+    {
+        using var form = new SingboxServerForm(null, EConfigType.MASQUE);
+        form.ShowDialog();
+    }
 
     public string GetShareLink(Server s)
     {

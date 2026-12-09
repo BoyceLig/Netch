@@ -14,8 +14,17 @@ public sealed class OpenConnectUtil : SingboxUtilBase, IServerUtil
     public string[] UriScheme { get; } = [];
     public Type ServerType { get; } = typeof(OpenConnectServer);
 
-    public void Edit(Server server) => new EndpointServerForm(server, EConfigType.OpenConnect).ShowDialog();
-    public void Create() => new EndpointServerForm(null, EConfigType.OpenConnect).ShowDialog();
+    public void Edit(Server server)
+    {
+        using var form = new EndpointServerForm(server, EConfigType.OpenConnect);
+        form.ShowDialog();
+    }
+
+    public void Create()
+    {
+        using var form = new EndpointServerForm(null, EConfigType.OpenConnect);
+        form.ShowDialog();
+    }
     public string GetShareLink(Server server) => ShareLink.GetNetchLink(server);
     public IServerController GetController() => new SingboxController();
     public IEnumerable<Server> ParseUri(string text) => [];

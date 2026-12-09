@@ -24,12 +24,14 @@ public class ShadowsocksUtil : ServerUtilBase, IServerUtil
 
     public void Edit(Server s)
     {
-        new ShadowsocksForm((ShadowsocksServer)s).ShowDialog();
+        using var form = new ShadowsocksForm((ShadowsocksServer)s);
+        form.ShowDialog();
     }
 
     public void Create()
     {
-        new ShadowsocksForm().ShowDialog();
+        using var form = new ShadowsocksForm();
+        form.ShowDialog();
     }
 
     public string GetShareLink(Server s)

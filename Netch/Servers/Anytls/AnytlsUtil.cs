@@ -22,12 +22,14 @@ public class AnytlsUtil : ServerUtilBase, IServerUtil
 
     public void Edit(Server s)
     {
-        new AnytlsForm((AnytlsServer)s).ShowDialog();
+        using var form = new AnytlsForm((AnytlsServer)s);
+        form.ShowDialog();
     }
 
     public void Create()
     {
-        new AnytlsForm().ShowDialog();
+        using var form = new AnytlsForm();
+        form.ShowDialog();
     }
 
     public string GetShareLink(Server s)

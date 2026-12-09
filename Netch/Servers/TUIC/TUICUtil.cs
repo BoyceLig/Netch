@@ -22,12 +22,14 @@ public class TUICUtil : ServerUtilBase, IServerUtil
 
     public void Edit(Server s)
     {
-        new TUICForm((TUICServer)s).ShowDialog();
+        using var form = new TUICForm((TUICServer)s);
+        form.ShowDialog();
     }
 
     public void Create()
     {
-        new TUICForm().ShowDialog();
+        using var form = new TUICForm();
+        form.ShowDialog();
     }
 
     public string GetShareLink(Server s)
