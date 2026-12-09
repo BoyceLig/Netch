@@ -113,6 +113,13 @@ internal sealed class EndpointAuthenticationForm : Form
         AddFullWidth(_validation);
     }
 
+    protected override void OnLoad(EventArgs e)
+    {
+        UiTheme.Apply(this);
+        UiTheme.PrimaryButton(_submit);
+        base.OnLoad(e);
+    }
+
     private void AddBrowser(EndpointAuthenticationBrowser browser)
     {
         var modes = (browser.CallbackUrlPrefixes.Count > 0 ? 1 : 0) +

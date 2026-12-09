@@ -1,4 +1,5 @@
 ﻿using System.ComponentModel;
+using Netch.Utils;
 using Windows.Win32.Foundation;
 using Windows.Win32.UI.WindowsAndMessaging;
 using static Windows.Win32.PInvoke;
@@ -14,6 +15,7 @@ public partial class LogForm : Form
     {
         InitializeComponent();
         _parent = parent;
+        UiTheme.Apply(this);
     }
 
     protected override void OnLoad(EventArgs? e)

@@ -1,16 +1,21 @@
-﻿namespace Netch.Forms;
+﻿using Netch.Utils;
+
+namespace Netch.Forms;
 
 public class SyncGlobalCheckBox : CheckBox
 {
     public SyncGlobalCheckBox()
     {
         AutoCheck = false;
+        Font = SystemFonts.MessageBoxFont;
         OnSyncGlobalChanged();
     }
 
     private bool _syncGlobal;
 
     private bool _globalValue;
+
+    private Font? _stateFont;
 
     public bool SyncGlobal
     {
@@ -71,17 +76,40 @@ public class SyncGlobalCheckBox : CheckBox
         }
     }
 
+    protected override void OnParentChanged(EventArgs e)
+    {
+        base.OnParentChanged(e);
+        OnSyncGlobalChanged();
+    }
+
+    protected override void OnSystemColorsChanged(EventArgs e)
+    {
+        base.OnSystemColorsChanged(e);
+        OnSyncGlobalChanged();
+    }
+
+    protected override void Dispose(bool disposing)
+    {
+        base.Dispose(disposing);
+        if (disposing)
+            _stateFont?.Dispose();
+    }
+
     private void OnSyncGlobalChanged()
     {
-        if (_syncGlobal)
+        var style = _syncGlobal ? FontStyle.Regular : FontStyle.Bold | FontStyle.Italic;
+        if (Font.Style != style)
         {
-            Font = new Font(Font, FontStyle.Regular);
-            BackColor = SystemColors.Control;
+            var previous = _stateFont;
+            _stateFont = new Font(Font, style);
+            Font = _stateFont;
+            previous?.Dispose();
         }
-        else
-        {
-            Font = new Font(Font, FontStyle.Bold | FontStyle.Italic);
-            BackColor = Color.Yellow;
-        }
+
+        UseVisualStyleBackColor = false;
+        BackColor = SystemInformation.HighContrast ? SystemColors.Control
+            : _syncGlobal ? Parent?.BackColor ?? UiTheme.Surface : UiTheme.WarningBackground;
+        ForeColor = SystemInformation.HighContrast ? SystemColors.ControlText
+            : _syncGlobal ? UiTheme.SecondaryText : UiTheme.WarningText;
     }
 }

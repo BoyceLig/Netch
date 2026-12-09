@@ -46,6 +46,24 @@ public class BindingForm : Form
             : Convert.ChangeType(text.Trim(), type, System.Globalization.CultureInfo.InvariantCulture));
     }
 
+    /// <summary>Bind a chip-style value list to a string collection.</summary>
+    protected void BindValueChips(ValueChipInput control, Action<List<string>> save, IEnumerable<string> values,
+        Func<string, bool>? check = null)
+    {
+        control.SetValues(values);
+        if (check != null)
+            _checkActions.Add(control, s => check(s));
+        _saveActions.Add(control, c => save([.. ((ValueChipInput)c).Values]));
+    }
+
+    /// <summary>Bind a fixed-choice multi-select drop-down to a string collection.</summary>
+    protected void BindMultiSelect(MultiSelectDropDown control, Action<List<string>> save,
+        IEnumerable<string> items, IEnumerable<string> selected)
+    {
+        control.SetItems(items, selected);
+        _saveActions.Add(control, c => save([.. ((MultiSelectDropDown)c).SelectedItems]));
+    }
+
     protected void BindCheckBox(CheckBox control, Action<bool> save, bool value)
     {
         control.Checked = value;

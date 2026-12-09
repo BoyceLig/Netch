@@ -48,16 +48,16 @@
             this.IPGroupBox.Controls.Add(this.IPListBox);
             this.IPGroupBox.Location = new System.Drawing.Point(12, 12);
             this.IPGroupBox.Name = "IPGroupBox";
-            this.IPGroupBox.Size = new System.Drawing.Size(316, 295);
+            this.IPGroupBox.Size = new System.Drawing.Size(340, 320);
             this.IPGroupBox.TabIndex = 0;
             this.IPGroupBox.TabStop = false;
             this.IPGroupBox.Text = "IPs";
             // 
             // AddButton
             // 
-            this.AddButton.Location = new System.Drawing.Point(198, 266);
+            this.AddButton.Location = new System.Drawing.Point(136, 280);
             this.AddButton.Name = "AddButton";
-            this.AddButton.Size = new System.Drawing.Size(53, 23);
+            this.AddButton.Size = new System.Drawing.Size(92, 28);
             this.AddButton.TabIndex = 4;
             this.AddButton.Text = "Add";
             this.AddButton.UseVisualStyleBackColor = true;
@@ -65,9 +65,9 @@
             // 
             // DeleteButton
             // 
-            this.DeleteButton.Location = new System.Drawing.Point(257, 266);
+            this.DeleteButton.Location = new System.Drawing.Point(236, 280);
             this.DeleteButton.Name = "DeleteButton";
-            this.DeleteButton.Size = new System.Drawing.Size(53, 23);
+            this.DeleteButton.Size = new System.Drawing.Size(92, 28);
             this.DeleteButton.TabIndex = 3;
             this.DeleteButton.Text = "Delete";
             this.DeleteButton.UseVisualStyleBackColor = true;
@@ -78,33 +78,33 @@
             this.PrefixComboBox.DropDownStyle = System.Windows.Forms.ComboBoxStyle.DropDownList;
             this.PrefixComboBox.FormattingEnabled = true;
             this.PrefixComboBox.IntegralHeight = false;
-            this.PrefixComboBox.Location = new System.Drawing.Point(271, 235);
+            this.PrefixComboBox.Location = new System.Drawing.Point(264, 244);
             this.PrefixComboBox.MaxDropDownItems = 4;
             this.PrefixComboBox.Name = "PrefixComboBox";
-            this.PrefixComboBox.Size = new System.Drawing.Size(39, 25);
+            this.PrefixComboBox.Size = new System.Drawing.Size(64, 25);
             this.PrefixComboBox.TabIndex = 2;
             // 
             // IPTextBox
             // 
-            this.IPTextBox.Location = new System.Drawing.Point(6, 236);
+            this.IPTextBox.Location = new System.Drawing.Point(12, 244);
             this.IPTextBox.Name = "IPTextBox";
-            this.IPTextBox.Size = new System.Drawing.Size(259, 23);
+            this.IPTextBox.Size = new System.Drawing.Size(244, 23);
             this.IPTextBox.TabIndex = 1;
             // 
             // IPListBox
             // 
             this.IPListBox.FormattingEnabled = true;
             this.IPListBox.ItemHeight = 17;
-            this.IPListBox.Location = new System.Drawing.Point(6, 22);
+            this.IPListBox.Location = new System.Drawing.Point(12, 24);
             this.IPListBox.Name = "IPListBox";
-            this.IPListBox.Size = new System.Drawing.Size(304, 208);
+            this.IPListBox.Size = new System.Drawing.Size(316, 208);
             this.IPListBox.TabIndex = 0;
             // 
             // ControlButton
             // 
-            this.ControlButton.Location = new System.Drawing.Point(253, 313);
+            this.ControlButton.Location = new System.Drawing.Point(256, 344);
             this.ControlButton.Name = "ControlButton";
-            this.ControlButton.Size = new System.Drawing.Size(75, 23);
+            this.ControlButton.Size = new System.Drawing.Size(96, 32);
             this.ControlButton.TabIndex = 1;
             this.ControlButton.Text = "Save";
             this.ControlButton.UseVisualStyleBackColor = true;
@@ -114,7 +114,7 @@
             // 
             this.AutoScaleDimensions = new System.Drawing.SizeF(96F, 96F);
             this.AutoScaleMode = System.Windows.Forms.AutoScaleMode.Dpi;
-            this.ClientSize = new System.Drawing.Size(340, 348);
+            this.ClientSize = new System.Drawing.Size(364, 388);
             this.Controls.Add(this.ControlButton);
             this.Controls.Add(this.IPGroupBox);
             this.Font = new System.Drawing.Font("微软雅黑", 9F, System.Drawing.FontStyle.Regular, System.Drawing.GraphicsUnit.Point, ((byte)(134)));

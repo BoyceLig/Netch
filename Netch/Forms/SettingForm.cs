@@ -10,55 +10,58 @@ namespace Netch.Forms;
 public partial class SettingForm : BindingForm
 {
     private readonly Setting _settings;
-    private CoreOptionsEditor _xrayOptions;
-    private CoreOptionsEditor _singboxOptions;
-    private TabPage _xrayAdvancedPage;
-    private TabPage _singboxAdvancedPage;
+    private CoreOptionsEditor? _xrayOptions;
+    private CoreOptionsEditor? _singboxOptions;
     private readonly Label _saveStatus = new()
     {
-        Name = "SaveStatusLabel", Dock = DockStyle.Fill, TextAlign = ContentAlignment.MiddleLeft,
-        Text = "核心设置保存后下次启动生效。高级默认值可在节点页继承或覆盖。"
+        Name = "SaveStatusLabel", AutoSize = true, Dock = DockStyle.Fill,
+        TextAlign = ContentAlignment.MiddleLeft, ForeColor = UiTheme.SecondaryText,
+        Margin = new Padding(0, 0, 16, 0),
+        Text = "Core settings apply to the next connection."
+    };
+    private readonly Button _cancelButton = new()
+    {
+        Name = "CancelSettingsButton", Text = "Cancel", DialogResult = DialogResult.Cancel,
+        AutoSize = true, MinimumSize = new Size(100, 36)
     };
 
     public SettingForm(MainForm mainForm)
     {
-        _settings = Global.Settings.DeepCopy();
+        _settings = Global.Settings.CreatePreferencesDraft();
+        using var construction = UiTheme.BatchLayout(this);
+        Font = UiTheme.DefaultFont;
         InitializeComponent();
         Icon = Resources.icon;
-        i18N.TranslateForm(this);
+        // These designer controls may stay unparented if their lazy core page is never opened.
+        foreach (var control in new Control[] { DefFingerprintComboBox, mtuTextBox, ttiTextBox,
+                     uplinkCapacityTextBox, downlinkCapacityTextBox, TLSAllowInsecureCheckBox,
+                     EnableFragmentBox, SingboxMuxProtocolComboBox })
+            components.Add(control);
 
         #region General
 
         BindTextBox<ushort>(Socks5PortTextBox, p => true, p => _settings.Socks5LocalPort = p, _settings.Socks5LocalPort);
-
         BindCheckBox(AllowDevicesCheckBox,
-            c => _settings.LocalAddress = AllowDevicesCheckBox.Checked ? "0.0.0.0" : "127.0.0.1",
+            c => _settings.LocalAddress = c ? "0.0.0.0" : "127.0.0.1",
             _settings.LocalAddress switch { "127.0.0.1" => false, "0.0.0.0" => true, _ => false });
-
         BindRadioBox(ICMPingRadioBtn, _ => { }, !_settings.ServerTCPing);
-
         BindRadioBox(TCPingRadioBtn, c => _settings.ServerTCPing = c, _settings.ServerTCPing);
-
-        BindComboBox(OutboundDNSComboBox, s => true, s =>
+        BindValueChips(OutboundDNSChipInput, list =>
         {
-            if (!s.IsNullOrWhiteSpace() && !_settings.OutboundDNSs.Contains(s))
-            {
-                _settings.OutboundDNSs.Add(s);
-            }
-            _settings.OutboundDNS = s;
-        }, _settings.OutboundDNS, _settings.OutboundDNSs.ToArray());
-
-        BindCheckBox(UseOutboundDNSCheckBox, c => _settings.OutboundDNS_Enabled = c,
-            _settings.OutboundDNS_Enabled);
+            _settings.OutboundDNSs = list;
+            _settings.OutboundDNS = list.Count > 0 ? list[0] : string.Empty;
+        }, _settings.OutboundDNSs, s => !s.IsNullOrWhiteSpace());
+        BindCheckBox(DnsOverrideCheckBox, c => _settings.DnsOverride = c, _settings.DnsOverride);
+        BindValueChips(DnsBootstrapChipInput, list => _settings.DnsBootstrapServers = list,
+            _settings.DnsBootstrapServers, s => !s.IsNullOrWhiteSpace());
+        BindCheckBox(UseOutboundDNSCheckBox, c => _settings.OutboundDNS_Enabled = c, _settings.OutboundDNS_Enabled);
         BindRadioBox(UseDomainNameRadioButton, c => _settings.OutboundDNS_UseDomainName = c, _settings.OutboundDNS_UseDomainName);
         BindRadioBox(UseResolvedIPRadioButton, _ => { }, !_settings.OutboundDNS_UseDomainName);
-
+        BindCheckBox(KeepAliveEnabledCheckBox, c => _settings.TcpKeepAliveEnabled = c, _settings.TcpKeepAliveEnabled);
+        BindTextBox<int>(KeepAliveIdleTextBox, i => i is >= 1 and <= 86400, i => _settings.TcpKeepAliveIdle = i, _settings.TcpKeepAliveIdle);
+        BindTextBox<int>(KeepAliveIntervalTextBox, i => i is >= 1 and <= 86400, i => _settings.TcpKeepAliveInterval = i, _settings.TcpKeepAliveInterval);
         BindTextBox<int>(ProfileCountTextBox, i => i > -1, i => _settings.ProfileCount = i, _settings.ProfileCount);
-        BindTextBox<int>(DetectionTickTextBox,
-            i => DelayTestHelper.Range.InRange(i),
-            i => _settings.DetectionTick = i,
-            _settings.DetectionTick);
-
+        BindTextBox<int>(DetectionTickTextBox, i => DelayTestHelper.Range.InRange(i), i => _settings.DetectionTick = i, _settings.DetectionTick);
         BindTextBox<int>(StartedPingIntervalTextBox, _ => true, i => _settings.StartedPingInterval = i, _settings.StartedPingInterval);
 
         object[]? stuns;
@@ -71,7 +74,6 @@ public partial class SettingForm : BindingForm
             Log.Warning(e, "Load stun.txt failed");
             stuns = null;
         }
-
         BindComboBox(STUN_ServerComboBox,
             s => TryParseStunEndpoint(s, out _, out _),
             s =>
@@ -81,9 +83,7 @@ public partial class SettingForm : BindingForm
                 _settings.STUN_Server = host;
                 _settings.STUN_Server_Port = port;
             },
-            $"{ProxyUri.Host(_settings.STUN_Server)}:{_settings.STUN_Server_Port}",
-            stuns);
-
+            $"{ProxyUri.Host(_settings.STUN_Server)}:{_settings.STUN_Server_Port}", stuns);
         BindListComboBox(LanguageComboBox, o => _settings.Language = o.ToString(), i18N.GetTranslateList(), _settings.Language);
 
         #endregion
@@ -91,22 +91,14 @@ public partial class SettingForm : BindingForm
         #region Process Mode
 
         BindCheckBox(FilterTCPCheckBox, b => _settings.Redirector.FilterTCP = b, _settings.Redirector.FilterTCP);
-
         BindCheckBox(FilterUDPCheckBox, b => _settings.Redirector.FilterUDP = b, _settings.Redirector.FilterUDP);
-
         BindCheckBox(FilterICMPCheckBox, b => _settings.Redirector.FilterICMP = b, _settings.Redirector.FilterICMP);
-
-        BindTextBox<int>(ICMPDelayTextBox, s => true, s => _settings.Redirector.ICMPDelay = s, _settings.Redirector.ICMPDelay);
-
+        BindTextBox<int>(ICMPDelayTextBox, _ => true, i => _settings.Redirector.ICMPDelay = i, _settings.Redirector.ICMPDelay);
         BindCheckBox(FilterDNSCheckBox, b => _settings.Redirector.FilterDNS = b, _settings.Redirector.FilterDNS);
-
         // TODO validate Redirector AioDNS DNS
-        BindTextBox(DNSHijackHostTextBox, s => true, s => _settings.Redirector.DNSHost = s, _settings.Redirector.DNSHost);
-
-        BindCheckBox(ChildProcessHandleCheckBox, s => _settings.Redirector.FilterParent = s, _settings.Redirector.FilterParent);
-
+        BindTextBox(DNSHijackHostTextBox, _ => true, s => _settings.Redirector.DNSHost = s, _settings.Redirector.DNSHost);
+        BindCheckBox(ChildProcessHandleCheckBox, b => _settings.Redirector.FilterParent = b, _settings.Redirector.FilterParent);
         BindCheckBox(DNSProxyCheckBox, b => _settings.Redirector.DNSProxy = b, _settings.Redirector.DNSProxy);
-
         BindCheckBox(HandleProcDNSCheckBox, b => _settings.Redirector.HandleOnlyDNS = b, _settings.Redirector.HandleOnlyDNS);
 
         #endregion
@@ -114,237 +106,484 @@ public partial class SettingForm : BindingForm
         #region TUN/TAP
 
         BindTextBox(TUNTAPAddressTextBox, s => IPAddress.TryParse(s, out _), s => _settings.TUNTAP.Address = s, _settings.TUNTAP.Address);
-
         BindTextBox(TUNTAPNetmaskTextBox, s => IPAddress.TryParse(s, out _), s => _settings.TUNTAP.Netmask = s, _settings.TUNTAP.Netmask);
-
         BindTextBox(TUNTAPGatewayTextBox, s => IPAddress.TryParse(s, out _), s => _settings.TUNTAP.Gateway = s, _settings.TUNTAP.Gateway);
-
         BindCheckBox(EnableIPv6CheckBox, b => _settings.TUNTAP.EnableIPv6 = b, _settings.TUNTAP.EnableIPv6);
-
         BindTextBox(TUNTAPIPv6AddressTextBox,
             s => !EnableIPv6CheckBox.Checked || IPAddress.TryParse(s, out var address) && address.AddressFamily == System.Net.Sockets.AddressFamily.InterNetworkV6,
-            s => _settings.TUNTAP.IPv6Address = s,
-            _settings.TUNTAP.IPv6Address);
-
+            s => _settings.TUNTAP.IPv6Address = s, _settings.TUNTAP.IPv6Address);
         BindTextBox(TUNTAPIPv6GatewayTextBox,
             s => !EnableIPv6CheckBox.Checked || IPAddress.TryParse(s, out var address) && address.AddressFamily == System.Net.Sockets.AddressFamily.InterNetworkV6,
-            s => _settings.TUNTAP.IPv6Gateway = s,
-            _settings.TUNTAP.IPv6Gateway);
-
+            s => _settings.TUNTAP.IPv6Gateway = s, _settings.TUNTAP.IPv6Gateway);
         BindTextBox<byte>(TUNTAPIPv6PrefixTextBox,
             prefix => !EnableIPv6CheckBox.Checked || prefix is > 0 and <= 128,
-            prefix => _settings.TUNTAP.IPv6PrefixLength = prefix,
-            _settings.TUNTAP.IPv6PrefixLength);
-
-        BindCheckBox(UseCustomDNSCheckBox, b => { _settings.TUNTAP.UseCustomDNS = b; }, _settings.TUNTAP.UseCustomDNS);
-
+            prefix => _settings.TUNTAP.IPv6PrefixLength = prefix, _settings.TUNTAP.IPv6PrefixLength);
+        BindCheckBox(UseCustomDNSCheckBox, b => _settings.TUNTAP.UseCustomDNS = b, _settings.TUNTAP.UseCustomDNS);
         BindTextBox(TUNTAPDNSTextBox,
-            s => UseCustomDNSCheckBox.Checked ? IPAddress.TryParse(s, out _) : true,
-            s =>
-            {
-                if (UseCustomDNSCheckBox.Checked)
-                    _settings.TUNTAP.DNS = s;
-            },
-            _settings.TUNTAP.DNS);
-
+            s => !UseCustomDNSCheckBox.Checked || IPAddress.TryParse(s, out _),
+            s => { if (UseCustomDNSCheckBox.Checked) _settings.TUNTAP.DNS = s; }, _settings.TUNTAP.DNS);
         BindCheckBox(ProxyDNSCheckBox, b => _settings.TUNTAP.ProxyDNS = b, _settings.TUNTAP.ProxyDNS);
 
         #endregion
 
-        #region V2Ray
+        #region Core defaults
 
         BindCheckBox(EnableFragmentBox, b => _settings.V2RayConfig.CoreBasicItem.EnableFragment = b, _settings.V2RayConfig.CoreBasicItem.EnableFragment);
         BindCheckBox(TLSAllowInsecureCheckBox, b => _settings.V2RayConfig.CoreBasicItem.DefAllowInsecure = b, _settings.V2RayConfig.CoreBasicItem.DefAllowInsecure);
         BindCheckBox(UseMuxCheckBox, b => _settings.V2RayConfig.CoreBasicItem.MuxEnabled = b, _settings.V2RayConfig.CoreBasicItem.MuxEnabled);
-
         BindListComboBox(DefFingerprintComboBox, o => _settings.V2RayConfig.CoreBasicItem.DefFingerprint = o.ToString(), Constants.Fingerprints, _settings.V2RayConfig.CoreBasicItem.DefFingerprint);
-
-        BindTextBox<int>(mtuTextBox, i => true, i => _settings.V2RayConfig.KcpItem.Mtu = i, _settings.V2RayConfig.KcpItem.Mtu);
-        BindTextBox<int>(ttiTextBox, i => true, i => _settings.V2RayConfig.KcpItem.Tti = i, _settings.V2RayConfig.KcpItem.Tti);
-        BindTextBox<int>(uplinkCapacityTextBox,
-            i => true,
-            i => _settings.V2RayConfig.KcpItem.UplinkCapacity = i,
-            _settings.V2RayConfig.KcpItem.UplinkCapacity);
-
-        BindTextBox<int>(downlinkCapacityTextBox,
-            i => true,
-            i => _settings.V2RayConfig.KcpItem.DownlinkCapacity = i,
-            _settings.V2RayConfig.KcpItem.DownlinkCapacity);
-
-        BindTextBox<int>(readBufferSizeTextBox,
-            i => true,
-            i => _settings.V2RayConfig.KcpItem.ReadBufferSize = i,
-            _settings.V2RayConfig.KcpItem.ReadBufferSize);
-
-        BindTextBox<int>(writeBufferSizeTextBox,
-            i => true,
-            i => _settings.V2RayConfig.KcpItem.WriteBufferSize = i,
-            _settings.V2RayConfig.KcpItem.WriteBufferSize);
-
-        BindCheckBox(congestionCheckBox, b => _settings.V2RayConfig.KcpItem.Congestion = b, _settings.V2RayConfig.KcpItem.Congestion);
-
-        #endregion
-
-        #region Hysteria
-        BindTextBox<int>(HysteriaUpMbpsTextBox, i => true, i => _settings.HysteriaItem.UpMbps = i, _settings.HysteriaItem.UpMbps);
-        BindTextBox<int>(HysteriaDownMbpsTextBox, i => true, i => _settings.HysteriaItem.DownMbps = i, _settings.HysteriaItem.DownMbps);
-        #endregion
-
-        #region Singbox
+        BindTextBox<int>(mtuTextBox, _ => true, i => _settings.V2RayConfig.KcpItem.Mtu = i, _settings.V2RayConfig.KcpItem.Mtu);
+        BindTextBox<int>(ttiTextBox, _ => true, i => _settings.V2RayConfig.KcpItem.Tti = i, _settings.V2RayConfig.KcpItem.Tti);
+        BindTextBox<int>(uplinkCapacityTextBox, _ => true, i => _settings.V2RayConfig.KcpItem.UplinkCapacity = i, _settings.V2RayConfig.KcpItem.UplinkCapacity);
+        BindTextBox<int>(downlinkCapacityTextBox, _ => true, i => _settings.V2RayConfig.KcpItem.DownlinkCapacity = i, _settings.V2RayConfig.KcpItem.DownlinkCapacity);
+        BindTextBox<int>(HysteriaUpMbpsTextBox, _ => true, i => _settings.HysteriaItem.UpMbps = i, _settings.HysteriaItem.UpMbps);
+        BindTextBox<int>(HysteriaDownMbpsTextBox, _ => true, i => _settings.HysteriaItem.DownMbps = i, _settings.HysteriaItem.DownMbps);
         BindListComboBox(SingboxMuxProtocolComboBox, o => _settings.SingboxConfig.Mux4SboxItem.Protocol = o.ToString(), Constants.SingboxMuxs, _settings.SingboxConfig.Mux4SboxItem.Protocol);
 
         #endregion
 
-        #region Others
+        #region Application behavior
 
         BindCheckBox(ExitWhenClosedCheckBox, b => _settings.ExitWhenClosed = b, _settings.ExitWhenClosed);
-
         BindCheckBox(StopWhenExitedCheckBox, b => _settings.StopWhenExited = b, _settings.StopWhenExited);
-
         BindCheckBox(StartWhenOpenedCheckBox, b => _settings.StartWhenOpened = b, _settings.StartWhenOpened);
-
         BindCheckBox(MinimizeWhenStartedCheckBox, b => _settings.MinimizeWhenStarted = b, _settings.MinimizeWhenStarted);
-
         BindCheckBox(RunAtStartupCheckBox, b => _settings.RunAtStartup = b, _settings.RunAtStartup);
-
         BindCheckBox(CheckUpdateWhenOpenedCheckBox, b => _settings.CheckUpdateWhenOpened = b, _settings.CheckUpdateWhenOpened);
-
         BindCheckBox(CheckBetaUpdateCheckBox, b => _settings.CheckBetaUpdate = b, _settings.CheckBetaUpdate);
-
         BindCheckBox(UpdateServersWhenOpenedCheckBox, b => _settings.UpdateServersWhenOpened = b, _settings.UpdateServersWhenOpened);
-
         BindCheckBox(NoSupportDialogCheckBox, b => _settings.NoSupportDialog = b, _settings.NoSupportDialog);
-
-        #endregion
-
-        #region AioDNS
-
         BindTextBox(ChinaDNSTextBox, _ => true, s => _settings.AioDNS.ChinaDNS = s, _settings.AioDNS.ChinaDNS);
-
         BindTextBox(OtherDNSTextBox, _ => true, s => _settings.AioDNS.OtherDNS = s, _settings.AioDNS.OtherDNS);
 
         #endregion
 
-        InitializeCorePages();
+        InitializeSettingsLayout();
+        Padding = new Padding(20, 16, 20, 16);
+        AcceptButton = ControlButton;
+        CancelButton = _cancelButton;
+        i18N.TranslateForm(this);
+        UiTheme.Apply(this);
+        UiTheme.PrimaryButton(ControlButton);
+    }
+
+    protected override void OnLoad(EventArgs e)
+    {
+        using var layout = UiTheme.BatchLayout(this);
+        base.OnLoad(e);
+    }
+
+    private void InitializeSettingsLayout()
+    {
+        SuspendLayout();
+        try
+        {
+            InitializeGeneralPage();
+            InitializeNetworkPage();
+            InitializeModesPage();
+            InitializeCorePages();
+            InitializeFooter();
+        }
+        finally
+        {
+            ResumeLayout(true);
+        }
+    }
+
+    private void InitializeGeneralPage()
+    {
+        var stack = CreateSettingsStack(GeneralTabPage);
+        var display = AddSection(stack, "Display & profiles", "DisplaySettingsSection");
+        AddRow(display, "Language", LanguageComboBox);
+        AddRow(display, "Profile Count", ProfileCountTextBox);
+
+        var startup = AddSection(stack, "Startup & closing", "StartupSettingsSection");
+        foreach (var check in new[] { RunAtStartupCheckBox, StartWhenOpenedCheckBox, MinimizeWhenStartedCheckBox,
+                     ExitWhenClosedCheckBox, StopWhenExitedCheckBox })
+            AddCheck(startup, check);
+
+        var detection = AddSection(stack, "Connection checks", "DetectionSettingsSection", false);
+        AddRow(detection, "Ping Protocol", CreateChoices(TCPingRadioBtn, ICMPingRadioBtn));
+        AddRow(detection, "Detection interval (seconds; 0 disables)", DetectionTickTextBox);
+        AddRow(detection, "Connected test interval (seconds; negative disables)", StartedPingIntervalTextBox);
+        AddRow(detection, "STUN Server", STUN_ServerComboBox);
+
+        var updates = AddSection(stack, "Updates & notices", "UpdateSettingsSection", false);
+        foreach (var check in new[] { CheckUpdateWhenOpenedCheckBox, CheckBetaUpdateCheckBox,
+                     UpdateServersWhenOpenedCheckBox, NoSupportDialogCheckBox })
+            AddCheck(updates, check);
+
+        var performance = AddSection(stack, "Performance", "PerformanceSettingsSection", false);
+        var boost = new CheckBox
+        {
+            Name = "GameProcessBoostCheckBox", AutoSize = true,
+            Text = "Boost game process priority and disable power throttling while connected"
+        };
+        AddCheck(performance, boost);
+        BindCheckBox(boost, b => _settings.GameProcessBoost = b, _settings.GameProcessBoost);
+    }
+
+    private void InitializeNetworkPage()
+    {
+        var stack = CreateSettingsStack(NetworkTabPage);
+        var proxy = AddSection(stack, "Local proxy", "LocalProxySettingsSection");
+        AddRow(proxy, "Local proxy port (HTTP / SOCKS5)", Socks5PortTextBox);
+        AddCheck(proxy, AllowDevicesCheckBox);
+        AddHint(proxy, "LAN access applies to Xray and sing-box. Mihomo / SSR listens on loopback only.");
+
+        var dns = AddSection(stack, "DNS Override", "DnsOverrideSettingsSection");
+        AddCheck(dns, DnsOverrideCheckBox);
+        AddHint(dns, "Enabled: websites always use the DNS servers below, replacing the DNS provided by subscriptions. Disabled: subscription DNS takes priority; nodes without subscription DNS use the servers below. Applies to Xray, sing-box and Mihomo.");
+        AddRow(dns, "DNS servers", OutboundDNSChipInput);
+        AddHint(dns, "The first server is also used to pre-resolve node addresses when enabled below.");
+        AddRow(dns, "Bootstrap DNS", DnsBootstrapChipInput);
+        AddHint(dns, "Resolves the domain of DoH / DoT servers above (default-nameserver).");
+        AddCheck(dns, UseOutboundDNSCheckBox);
+        AddWideControl(dns, CreateChoices(UseDomainNameRadioButton, UseResolvedIPRadioButton));
+        AddHint(dns, "Choose whether the core receives a domain name or an IP address already resolved by Netch.");
+
+        var keepAlive = AddSection(stack, "TCP Keep-Alive", "KeepAliveSettingsSection", false);
+        AddCheck(keepAlive, KeepAliveEnabledCheckBox);
+        AddRow(keepAlive, "Idle before probe (seconds)", KeepAliveIdleTextBox);
+        AddRow(keepAlive, "Probe interval (seconds)", KeepAliveIntervalTextBox);
+        AddHint(keepAlive, "Sends periodic TCP probes on idle connections so NAT / firewall entries do not expire. Applies to Xray, sing-box and Mihomo; an individual node can override these defaults.");
+
+        var aio = AddSection(stack, "Smart DNS", "SmartDnsSettingsSection", false);
+        AddRow(aio, "China DNS", ChinaDNSTextBox);
+        AddRow(aio, "Other DNS", OtherDNSTextBox);
+        AddHint(aio, "AioDNS uses these upstreams when TUN custom DNS is disabled.");
+    }
+
+    private void InitializeModesPage()
+    {
+        var stack = CreateSettingsStack(ModesTabPage);
+        var process = AddSection(stack, "Process mode / traffic", "ProcessTrafficSettingsSection");
+        AddWideControl(process, CreateChoices(FilterTCPCheckBox, FilterUDPCheckBox, FilterICMPCheckBox));
+        AddRow(process, "ICMP delay(ms)", ICMPDelayTextBox);
+        AddCheck(process, ChildProcessHandleCheckBox);
+        AddHint(process, "These are global process-mode defaults. Individual modes can override them.");
+
+        var processDns = AddSection(stack, "Process mode / DNS", "ProcessDnsSettingsSection", false);
+        AddCheck(processDns, FilterDNSCheckBox);
+        AddRow(processDns, "DNS interception target", DNSHijackHostTextBox);
+        AddCheck(processDns, DNSProxyCheckBox);
+        AddCheck(processDns, HandleProcDNSCheckBox);
+
+        var ipv4 = AddSection(stack, "TUN / IPv4", "TunIpv4SettingsSection", false);
+        AddRow(ipv4, "Address", TUNTAPAddressTextBox);
+        AddRow(ipv4, "Netmask", TUNTAPNetmaskTextBox);
+        AddRow(ipv4, "Gateway", TUNTAPGatewayTextBox);
+
+        var ipv6 = AddSection(stack, "TUN / IPv6", "TunIpv6SettingsSection", false);
+        AddCheck(ipv6, EnableIPv6CheckBox);
+        AddRow(ipv6, "IPv6 Address", TUNTAPIPv6AddressTextBox);
+        AddRow(ipv6, "IPv6 Gateway", TUNTAPIPv6GatewayTextBox);
+        AddRow(ipv6, "IPv6 Prefix", TUNTAPIPv6PrefixTextBox);
+        AddHint(ipv6, "IPv6 address settings apply only when IPv6 is enabled.");
+
+        var tunDns = AddSection(stack, "TUN / DNS & bypass", "TunDnsSettingsSection", false);
+        AddCheck(tunDns, UseCustomDNSCheckBox);
+        AddRow(tunDns, "DNS", TUNTAPDNSTextBox);
+        AddCheck(tunDns, ProxyDNSCheckBox);
+        AddRow(tunDns, "Bypass routes", GlobalBypassIPsButton);
+    }
+
+    private void InitializeDefaultCore(TableLayoutPanel table)
+    {
+        var coreComboBox = new ComboBox
+        {
+            Name = "DefaultCoreComboBox", DropDownStyle = ComboBoxStyle.DropDownList,
+            FormattingEnabled = true
+        };
+        coreComboBox.Format += (_, args) =>
+        {
+            if (args.ListItem is TagItem<ECoreType> item)
+                args.Value = item.Value switch
+                {
+                    ECoreType.Auto => i18N.Translate("Auto (by protocol)"),
+                    ECoreType.Singbox => "sing-box",
+                    _ => item.Value.ToString()
+                };
+        };
+        BindListComboBox(coreComboBox, core => _settings.DefaultCore = core, Enum.GetValues<ECoreType>(),
+            Enum.IsDefined(_settings.DefaultCore) ? _settings.DefaultCore : ECoreType.Auto);
+        AddRow(table, "Default core", coreComboBox);
+        AddHint(table, "Auto nodes use a compatible default core. Explicit node selections take priority.");
     }
 
     private void InitializeCorePages()
     {
-        var xrayStack = CreateSettingsStack(v2rayTabPage);
-        v2rayTabPage.Text = "Xray";
-        var basic = AddSection(xrayStack, "通用默认值");
-        AddRow(basic, "默认指纹", DefFingerprintComboBox);
-        AddRow(basic, "多路复用（支持的协议）", UseMuxCheckBox);
-        AddRow(basic, "TLS 分片", EnableFragmentBox);
-        xrayStack.Controls.Add(KCPGroupBox);
-        var mux = AddSection(xrayStack, "Xray Mux / XUDP（留空使用核心默认）");
-        AddNumber<int?>(mux, "并发连接数", n => n == null || n >= -1,
+        var mihomo = AddSection(CreateSettingsStack(MihomoTabPage), "Mihomo settings", "MihomoSettingsSection");
+        var logLevels = new[] { "info", "debug" };
+        var logLevel = new ComboBox { Name = "MihomoLogLevelComboBox", DropDownStyle = ComboBoxStyle.DropDownList };
+        BindListComboBox(logLevel, value => _settings.MihomoLogLevel = value, logLevels,
+            logLevels.Contains(_settings.MihomoLogLevel) ? _settings.MihomoLogLevel : "info");
+        AddRow(mihomo, "Core log level", logLevel);
+        var ipv6 = new CheckBox { Name = "MihomoIpv6CheckBox", Text = "Enable IPv6 in Mihomo", AutoSize = true };
+        BindCheckBox(ipv6, value => _settings.MihomoIpv6 = value, _settings.MihomoIpv6);
+        AddCheck(mihomo, ipv6);
+        AddHint(mihomo, "Mihomo uses Netch's local SOCKS port and traffic mode. Subscription DNS resolves the node address.");
+
+        var layout = new TableLayoutPanel
+        {
+            Dock = DockStyle.Fill, ColumnCount = 1, RowCount = 3, Margin = Padding.Empty
+        };
+        layout.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
+        layout.RowStyles.Add(new RowStyle(SizeType.AutoSize));
+        layout.RowStyles.Add(new RowStyle(SizeType.AutoSize));
+        layout.RowStyles.Add(new RowStyle(SizeType.Percent, 100));
+        var selection = CreateFieldsTable();
+        selection.Name = "DefaultCoreSettingsPanel";
+        InitializeDefaultCore(selection);
+        var selectionCard = new SettingsCard { Name = "DefaultCoreSettingsCard", Margin = new Padding(0, 0, 0, 12) };
+        selectionCard.Controls.Add(selection);
+        layout.Controls.Add(selectionCard, 0, 0);
+        var shared = new SettingsSection(i18N.Translate("Shared protocol defaults"), false)
+        {
+            Name = "SharedCoreSettingsSection", Dock = DockStyle.Top, Margin = new Padding(0, 4, 0, 8)
+        };
+        var defaults = CreateFieldsTable();
+        shared.Content.Controls.Add(defaults);
+        AddCheck(defaults, UseMuxCheckBox);
+        AddRow(defaults, "Hysteria2 upload (Mbps; 0 automatic)", HysteriaUpMbpsTextBox);
+        AddRow(defaults, "Hysteria2 download (Mbps; 0 automatic)", HysteriaDownMbpsTextBox);
+        AddNumber<int>(defaults, "Hysteria2 port hop interval (seconds; at least 5)", "HysteriaHopIntervalTextBox", n => n >= 5,
+            n => _settings.HysteriaItem.HopInterval = n, _settings.HysteriaItem.HopInterval);
+        AddHint(defaults, "Shared by Xray and sing-box. Per-core native overrides take priority.");
+        shared.Content.AutoSize = false;
+        shared.Content.AutoScroll = true;
+        var fittingSharedDefaults = false;
+        var sharedWidth = -1;
+        var sharedHeightLimit = -1;
+        void FitSharedDefaults()
+        {
+            var width = Math.Max(100, shared.Content.ClientSize.Width);
+            var headerHeight = shared.Controls.OfType<Button>().Single().Height + shared.Padding.Vertical;
+            var coreHeight = Math.Max(160, layout.ClientSize.Height / 3);
+            var availableHeight = layout.ClientSize.Height - selectionCard.Height - selectionCard.Margin.Vertical -
+                headerHeight - shared.Margin.Vertical - coreHeight;
+            var heightLimit = Math.Max(64, Math.Min(layout.ClientSize.Height / 3, availableHeight));
+            if (fittingSharedDefaults || sharedWidth == width && sharedHeightLimit == heightLimit)
+                return;
+            fittingSharedDefaults = true;
+            sharedWidth = width;
+            sharedHeightLimit = heightLimit;
+            try
+            {
+                var height = Math.Min(defaults.GetPreferredSize(new Size(width, 0)).Height +
+                    shared.Content.Padding.Vertical, heightLimit);
+                if (shared.Content.Height != height)
+                    shared.Content.Height = height;
+            }
+            finally
+            {
+                fittingSharedDefaults = false;
+            }
+        }
+        layout.SizeChanged += (_, _) => FitSharedDefaults();
+        selectionCard.SizeChanged += (_, _) => FitSharedDefaults();
+        defaults.SizeChanged += (_, _) => FitSharedDefaults();
+        FitSharedDefaults();
+        layout.Controls.Add(shared, 0, 1);
+        layout.Controls.Add(CoreTabControl, 0, 2);
+        CoreTabPage.Controls.Add(layout);
+
+        TabControl.SelectedIndexChanged += (_, _) => EnsureSelectedCoreOptions();
+        CoreTabControl.SelectedIndexChanged += (_, _) => EnsureSelectedCoreOptions();
+    }
+
+    private void EnsureSelectedCoreOptions()
+    {
+        if (TabControl.SelectedTab == CoreTabPage && CoreTabControl.SelectedTab != MihomoTabPage)
+            EnsureCoreOptions(CoreTabControl.SelectedTab == SingboxTabPage ? ECoreType.Singbox : ECoreType.Xray);
+    }
+
+    private CoreOptionsEditor EnsureCoreOptions(ECoreType core)
+    {
+        var existing = core == ECoreType.Xray ? _xrayOptions : _singboxOptions;
+        if (existing != null)
+            return existing;
+        var page = core == ECoreType.Xray ? v2rayTabPage : SingboxTabPage;
+        using var layout = UiTheme.BatchLayout(page);
+        var editor = new CoreOptionsEditor(core,
+            core == ECoreType.Xray ? _settings.V2RayConfig.Advanced : _settings.SingboxConfig.Advanced, true)
+        {
+            Dock = DockStyle.Fill
+        };
+        using (UiTheme.BatchLayout(editor))
+        {
+            if (core == ECoreType.Xray)
+            {
+                _xrayOptions = editor;
+                InitializeXrayDefaults();
+            }
+            else
+            {
+                _singboxOptions = editor;
+                InitializeSingboxDefaults();
+            }
+            i18N.TranslateForm(editor);
+        }
+        page.Controls.Add(editor);
+        return editor;
+    }
+
+    private void InitializeXrayDefaults()
+    {
+        var tls = _xrayOptions!.GetDefaultsPanel("Tls");
+        AddRow(tls, "Default Fingerprint", DefFingerprintComboBox);
+        var transport = _xrayOptions.GetDefaultsPanel("Transport");
+        AddSubheading(transport, "mKCP defaults");
+        AddRow(transport, "MTU", mtuTextBox);
+        AddRow(transport, "TTI (milliseconds)", ttiTextBox);
+        AddRow(transport, "Uplink capacity (MB/s)", uplinkCapacityTextBox);
+        AddRow(transport, "Downlink capacity (MB/s)", downlinkCapacityTextBox);
+        AddSubheading(transport, "gRPC defaults");
+        AddNumber<int?>(transport, "Idle timeout (seconds)", "XrayGrpcIdleTimeoutTextBox", n => n == null || n >= 0,
+            n => _settings.V2RayConfig.GrpcItem.IdleTimeout = n, _settings.V2RayConfig.GrpcItem.IdleTimeout);
+        AddNumber<int?>(transport, "Health check timeout (seconds)", "XrayGrpcHealthCheckTimeoutTextBox", n => n == null || n >= 0,
+            n => _settings.V2RayConfig.GrpcItem.HealthCheckTimeout = n, _settings.V2RayConfig.GrpcItem.HealthCheckTimeout);
+        AddNumber<int?>(transport, "Initial window (bytes)", "XrayGrpcInitialWindowTextBox", n => n == null || n >= 0,
+            n => _settings.V2RayConfig.GrpcItem.InitialWindowsSize = n, _settings.V2RayConfig.GrpcItem.InitialWindowsSize);
+        var permit = new CheckBox { Name = "XrayGrpcPermitCheckBox", AutoSize = true, Text = "Enabled (indeterminate: unset)" };
+        AddRow(transport, "Keepalive without streams", permit);
+        BindNullableCheckBox(permit, b => _settings.V2RayConfig.GrpcItem.PermitWithoutStream = b, _settings.V2RayConfig.GrpcItem.PermitWithoutStream);
+
+        var mux = _xrayOptions.GetDefaultsPanel("Multiplex");
+        AddNumber<int?>(mux, "Concurrent streams", "XrayMuxConcurrencyTextBox", n => n == null || n >= -1,
             n => _settings.V2RayConfig.Mux4RayItem.Concurrency = n, _settings.V2RayConfig.Mux4RayItem.Concurrency);
-        AddNumber<int?>(mux, "XUDP 并发数", n => n == null || n >= -1,
+        AddNumber<int?>(mux, "XUDP concurrency", "XrayMuxXudpConcurrencyTextBox", n => n == null || n >= -1,
             n => _settings.V2RayConfig.Mux4RayItem.XudpConcurrency = n, _settings.V2RayConfig.Mux4RayItem.XudpConcurrency);
-        var udp443 = new ComboBox { DropDownStyle = ComboBoxStyle.DropDownList, Width = 180 };
-        AddRow(mux, "UDP 443 处理", udp443);
+        var udp443 = new ComboBox { Name = "XrayMuxUdp443ComboBox", DropDownStyle = ComboBoxStyle.DropDownList };
+        AddRow(mux, "UDP 443 handling", udp443);
         BindListComboBox(udp443, value => _settings.V2RayConfig.Mux4RayItem.XudpProxyUDP443 = value,
             new[] { "", "reject", "allow", "skip" }, _settings.V2RayConfig.Mux4RayItem.XudpProxyUDP443 ?? "");
-        var grpc = AddSection(xrayStack, "gRPC 默认值");
-        AddNumber<int?>(grpc, "空闲超时（秒）", n => n == null || n >= 0,
-            n => _settings.V2RayConfig.GrpcItem.IdleTimeout = n, _settings.V2RayConfig.GrpcItem.IdleTimeout);
-        AddNumber<int?>(grpc, "健康检查超时（秒）", n => n == null || n >= 0,
-            n => _settings.V2RayConfig.GrpcItem.HealthCheckTimeout = n, _settings.V2RayConfig.GrpcItem.HealthCheckTimeout);
-        AddNumber<int?>(grpc, "初始窗口（字节，仅 Xray）", n => n == null || n >= 0,
-            n => _settings.V2RayConfig.GrpcItem.InitialWindowsSize = n, _settings.V2RayConfig.GrpcItem.InitialWindowsSize);
-        var permit = new CheckBox { AutoSize = true, Text = "允许（中间状态使用核心默认）" };
-        AddRow(grpc, "无流时发送保活", permit);
-        BindNullableCheckBox(permit, b => _settings.V2RayConfig.GrpcItem.PermitWithoutStream = b,
-            _settings.V2RayConfig.GrpcItem.PermitWithoutStream);
+        // BindingForm normally selects on Load; this page can be created after that event.
+        udp443.SelectedItem = udp443.Items.Cast<TagItem<string>>().Single(item =>
+            item.Value == (_settings.V2RayConfig.Mux4RayItem.XudpProxyUDP443 ?? ""));
+        AddHint(mux, "Blank values keep the protocol-specific fallback behavior.");
+    }
 
-        var singboxStack = CreateSettingsStack(SingboxTabPage);
-        SingboxTabPage.Text = "sing-box";
-        var singboxBasic = AddSection(singboxStack, "sing-box 默认值");
-        TLSAllowInsecureCheckBox.Text = "仅 sing-box；Xray 始终验证证书";
-        AddRow(singboxBasic, "跳过证书验证", TLSAllowInsecureCheckBox);
-        AddRow(singboxBasic, "多路复用协议", SingboxMuxProtocolComboBox);
-        AddNumber<int>(singboxBasic, "多路复用最大连接数", n => n >= 0,
+    private void InitializeSingboxDefaults()
+    {
+        var singboxTls = _singboxOptions!.GetDefaultsPanel("Tls");
+        AddCheck(singboxTls, TLSAllowInsecureCheckBox);
+        AddCheck(singboxTls, EnableFragmentBox);
+        AddHint(singboxTls, "Skipping certificate verification reduces security. Xray always verifies certificates.");
+        var singboxMux = _singboxOptions.GetDefaultsPanel("Multiplex");
+        AddRow(singboxMux, "Mux Protocol", SingboxMuxProtocolComboBox);
+        AddNumber<int>(singboxMux, "Maximum connections", "SingboxMuxMaxConnectionsTextBox", n => n >= 0,
             n => _settings.SingboxConfig.Mux4SboxItem.MaxConnections = n, _settings.SingboxConfig.Mux4SboxItem.MaxConnections);
-        var padding = new CheckBox { AutoSize = true, Text = "启用（中间状态使用核心默认）" };
-        AddRow(singboxBasic, "多路复用 Padding", padding);
-        BindNullableCheckBox(padding, b => _settings.SingboxConfig.Mux4SboxItem.Padding = b,
-            _settings.SingboxConfig.Mux4SboxItem.Padding);
+        var padding = new CheckBox { Name = "SingboxMuxPaddingCheckBox", AutoSize = true, Text = "Enabled (indeterminate: unset)" };
+        AddRow(singboxMux, "Padding default", padding);
+        BindNullableCheckBox(padding, b => _settings.SingboxConfig.Mux4SboxItem.Padding = b, _settings.SingboxConfig.Mux4SboxItem.Padding);
+    }
 
-        var hysteriaStack = CreateSettingsStack(HysteriaTabPage);
-        HysteriaTabPage.Text = "Hysteria2 / QUIC";
-        var bandwidth = AddSection(hysteriaStack, "Hysteria2 默认值");
-        AddRow(bandwidth, "上传带宽（Mbps；0 自动）", HysteriaUpMbpsTextBox);
-        AddRow(bandwidth, "下载带宽（Mbps；0 自动）", HysteriaDownMbpsTextBox);
-        AddNumber<int>(bandwidth, "跳端口间隔（秒，至少 5 秒）", n => n >= 5,
-            n => _settings.HysteriaItem.HopInterval = n, _settings.HysteriaItem.HopInterval);
-        AddRow(bandwidth, "新版 QUIC、BBR、Gecko 和 realm", new Label
+    private void InitializeFooter()
+    {
+        var footer = new TableLayoutPanel
         {
-            AutoSize = true, MaximumSize = new Size(330, 0),
-            Text = "请在对应核心高级页的 QUIC、FinalMask、Outbound 分组设置；节点可以单独覆盖。"
-        });
-
-        var boost = new CheckBox { AutoSize = true, Text = "加速期间提高进程优先级并关闭电源节流" };
-        tableLayoutPanel3.Dock = DockStyle.Top;
-        tableLayoutPanel3.AutoSize = true;
-        tableLayoutPanel3.AutoSizeMode = AutoSizeMode.GrowAndShrink;
-        boost.Location = new Point(12, tableLayoutPanel3.Bottom + 12);
-        OtherTabPage.Controls.Add(boost);
-        BindCheckBox(boost, b => _settings.GameProcessBoost = b, _settings.GameProcessBoost);
-        OtherTabPage.AutoScroll = true;
-
-        _xrayOptions = new CoreOptionsEditor(ECoreType.Xray, _settings.V2RayConfig.Advanced) { Dock = DockStyle.Fill };
-        _singboxOptions = new CoreOptionsEditor(ECoreType.Singbox, _settings.SingboxConfig.Advanced) { Dock = DockStyle.Fill };
-        _xrayAdvancedPage = new TabPage($"Xray {CoreCapabilities.XrayVersion} 高级") { Padding = new Padding(4) };
-        _singboxAdvancedPage = new TabPage($"sing-box {CoreCapabilities.SingboxVersion} 高级") { Padding = new Padding(4) };
-        _xrayAdvancedPage.Controls.Add(_xrayOptions);
-        _singboxAdvancedPage.Controls.Add(_singboxOptions);
-        TabControl.TabPages.Add(_xrayAdvancedPage);
-        TabControl.TabPages.Add(_singboxAdvancedPage);
-        TabControl.Multiline = true;
-
-        tableLayoutPanel1.Controls.Remove(ControlButton);
-        var footer = new Panel { Dock = DockStyle.Fill };
-        footer.Controls.Add(_saveStatus);
-        ControlButton.Dock = DockStyle.Right;
-        footer.Controls.Add(ControlButton);
+            Name = "SettingsFooter", Dock = DockStyle.Fill, AutoSize = true,
+            AutoSizeMode = AutoSizeMode.GrowAndShrink, ColumnCount = 2, RowCount = 1,
+            Margin = new Padding(0, 12, 0, 0)
+        };
+        footer.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
+        footer.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
+        footer.RowStyles.Add(new RowStyle(SizeType.AutoSize));
+        var actions = CreateChoices(_cancelButton, ControlButton);
+        _cancelButton.Click += (_, _) => Close();
+        actions.WrapContents = false;
+        actions.Anchor = AnchorStyles.Right;
+        footer.Controls.Add(_saveStatus, 0, 0);
+        footer.Controls.Add(actions, 1, 0);
+        footer.SizeChanged += (_, _) => _saveStatus.MaximumSize = new Size(
+            Math.Max(120, footer.ClientSize.Width - actions.GetPreferredSize(Size.Empty).Width - 20), 0);
         tableLayoutPanel1.Controls.Add(footer, 0, 1);
     }
 
     private static FlowLayoutPanel CreateSettingsStack(TabPage page)
     {
-        var controls = page.Controls.Cast<Control>().ToArray();
-        page.Controls.Clear();
+        page.Padding = Padding.Empty;
         var stack = new FlowLayoutPanel
         {
-            Dock = DockStyle.Fill, AutoScroll = true, FlowDirection = FlowDirection.TopDown,
-            WrapContents = false, Padding = new Padding(8)
+            Name = page.Name + "Stack", Dock = DockStyle.Fill, AutoScroll = true,
+            FlowDirection = FlowDirection.TopDown, WrapContents = false,
+            Padding = new Padding(0, 12, 0, 12), Margin = Padding.Empty
         };
         page.Controls.Add(stack);
-        stack.SizeChanged += (_, _) =>
+        void FitSections()
         {
-            foreach (Control child in stack.Controls)
-                child.Width = Math.Max(320, stack.ClientSize.Width - 40);
+            stack.SuspendLayout();
+            try
+            {
+                foreach (Control child in stack.Controls)
+                    FitSection(child);
+            }
+            finally
+            {
+                stack.ResumeLayout(true);
+            }
+        }
+        void FitSection(Control child)
+        {
+            var width = Math.Max(280, stack.ClientSize.Width - stack.Padding.Horizontal -
+                child.Margin.Horizontal - SystemInformation.VerticalScrollBarWidth);
+            if (child.MinimumSize.Width == width && child.Width == width)
+                return;
+            child.MinimumSize = new Size(width, child.MinimumSize.Height);
+            child.Width = width;
+        }
+        stack.SizeChanged += (_, _) => FitSections();
+        stack.ControlAdded += (_, e) =>
+        {
+            if (e.Control is { } child)
+                FitSection(child);
         };
-        // Existing bound controls are reparented into the new sections below.
-        foreach (var control in controls)
-            control.Visible = true;
         return stack;
     }
 
-    private static TableLayoutPanel AddSection(FlowLayoutPanel stack, string title)
+    private static TableLayoutPanel CreateFieldsTable()
     {
-        var group = new GroupBox
+        var table = new TableLayoutPanel
         {
-            Text = title, AutoSize = true, AutoSizeMode = AutoSizeMode.GrowAndShrink,
-            MinimumSize = new Size(600, 0), Width = Math.Max(600, stack.ClientSize.Width - 40),
-            Padding = new Padding(10, 22, 10, 10)
+            ColumnCount = 2, AutoSize = true, AutoSizeMode = AutoSizeMode.GrowAndShrink,
+            Dock = DockStyle.Top, Margin = Padding.Empty, Font = UiTheme.DefaultFont
         };
-        var table = new TableLayoutPanel { ColumnCount = 2, AutoSize = true, Dock = DockStyle.Top, MinimumSize = new Size(560, 0) };
-        table.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 55));
-        table.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 45));
-        group.Controls.Add(table);
-        stack.Controls.Add(group);
+        table.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 44));
+        table.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 56));
+        var fittedWidth = -1;
+        table.SizeChanged += (_, _) =>
+        {
+            if (table.ClientSize.Width == fittedWidth)
+                return;
+            fittedWidth = table.ClientSize.Width;
+            table.SuspendLayout();
+            try
+            {
+                foreach (Control control in table.Controls)
+                {
+                    var available = Math.Max(80, table.GetColumnSpan(control) == 2
+                        ? table.ClientSize.Width - control.Margin.Horizontal
+                        : (int)(table.ClientSize.Width * .44) - control.Margin.Horizontal);
+                    var maximumSize = new Size(available, 0);
+                    if (control is Label or CheckBox && control.MaximumSize != maximumSize)
+                        control.MaximumSize = maximumSize;
+                }
+            }
+            finally
+            {
+                table.ResumeLayout(true);
+            }
+        };
+        return table;
+    }
+
+    private static TableLayoutPanel AddSection(FlowLayoutPanel stack, string title, string name, bool expanded = true)
+    {
+        var section = new SettingsSection(i18N.Translate(title), expanded) { Name = name, Margin = new Padding(0, 0, 0, 12) };
+        var table = CreateFieldsTable();
+        section.Content.Controls.Add(table);
+        stack.Controls.Add(section);
         return table;
     }
 
@@ -354,17 +593,75 @@ public partial class SettingForm : BindingForm
         table.RowStyles.Add(new RowStyle(SizeType.AutoSize));
         table.Controls.Add(new Label
         {
-            Text = title, AutoSize = true, Anchor = AnchorStyles.Left,
-            Margin = new Padding(3, 8, 3, 8), MaximumSize = new Size(400, 0)
+            Text = i18N.Translate(title), AutoSize = true, Anchor = AnchorStyles.Left, UseMnemonic = false,
+            Margin = new Padding(0, 7, 16, 7), MaximumSize = new Size(280, 0)
         }, 0, row);
         control.Anchor = AnchorStyles.Left | AnchorStyles.Right;
-        control.Margin = new Padding(3, 5, 3, 5);
-        table.Controls.Add(control, 1, row);
+        control.Margin = new Padding(0, 5, 0, 5);
+        control.TabIndex = row;
+        if (control is TextBoxBase or ComboBox)
+        {
+            control.MinimumSize = new Size(100, 0);
+            control.Margin = new Padding(0, 5, 20, 5);
+            control.AccessibleName = i18N.Translate(title);
+        }
+        table.Controls.Add(SettingsInputFrame.Wrap(control), 1, row);
     }
 
-    private void AddNumber<T>(TableLayoutPanel table, string title, Func<T, bool> check, Action<T> save, object value)
+    private static void AddWideControl(TableLayoutPanel table, Control control)
     {
-        var textBox = new TextBox { Width = 180 };
+        var row = table.RowCount++;
+        table.RowStyles.Add(new RowStyle(SizeType.AutoSize));
+        control.Margin = new Padding(0, 5, 0, 5);
+        control.Anchor = AnchorStyles.Left | AnchorStyles.Right;
+        control.TabIndex = row;
+        table.Controls.Add(control, 0, row);
+        table.SetColumnSpan(control, 2);
+    }
+
+    private static void AddCheck(TableLayoutPanel table, CheckBox control)
+    {
+        control.Padding = Padding.Empty;
+        control.TextAlign = ContentAlignment.MiddleLeft;
+        AddWideControl(table, control);
+    }
+
+    private static FlowLayoutPanel CreateChoices(params Control[] controls)
+    {
+        var flow = new FlowLayoutPanel
+        {
+            AutoSize = true, AutoSizeMode = AutoSizeMode.GrowAndShrink,
+            WrapContents = true, Margin = Padding.Empty, Dock = DockStyle.Top
+        };
+        foreach (var control in controls)
+        {
+            control.Margin = new Padding(0, 0, 12, 4);
+            control.TabIndex = flow.Controls.Count;
+            flow.Controls.Add(control);
+        }
+        return flow;
+    }
+
+    private static void AddHint(TableLayoutPanel table, string text)
+    {
+        AddWideControl(table, new Label
+        {
+            AutoSize = true, UseMnemonic = false, Text = i18N.Translate(text), ForeColor = UiTheme.SecondaryText,
+            MaximumSize = new Size(600, 0)
+        });
+    }
+
+    private static void AddSubheading(TableLayoutPanel table, string text)
+    {
+        AddWideControl(table, new Label
+        {
+            AutoSize = true, UseMnemonic = false, Text = i18N.Translate(text), Font = UiTheme.HeadingFont
+        });
+    }
+
+    private void AddNumber<T>(TableLayoutPanel table, string title, string name, Func<T, bool> check, Action<T> save, object value)
+    {
+        var textBox = new TextBox { Name = name };
         AddRow(table, title, textBox);
         BindTextBox(textBox, check, save, value);
     }
@@ -396,42 +693,27 @@ public partial class SettingForm : BindingForm
     protected override void BindTextBox<T>(TextBoxBase control, Func<T, bool> check, Action<T> save, object value)
     {
         base.BindTextBox(control, check, save, value);
-        control.TextChanged += (_, _) =>
-        {
-            if (Validate(control))
-            {
-                errorProvider.SetError(control, null);
-            }
-            else
-            {
-                errorProvider.SetError(control, i18N.Translate("Invalid value"));
-            }
-        };
+        control.TextChanged += (_, _) => SetSettingError(control, Validate(control) ? null : i18N.Translate("Invalid value"));
     }
 
     protected new void BindComboBox(ComboBox control, Func<string, bool> check, Action<string> save, string value, object[]? values = null)
     {
         base.BindComboBox(control, check, save, value, values);
+        control.TextChanged += (_, _) => SetSettingError(control, Validate(control) ? null : i18N.Translate("Invalid value"));
+    }
 
-        control.TextChanged += (_, _) =>
-        {
-            if (Validate(control))
-            {
-                errorProvider.SetError(control, null);
-            }
-            else
-            {
-                errorProvider.SetError(control, i18N.Translate("Invalid value"));
-            }
-        };
+    private void SetSettingError(Control control, string? message)
+    {
+        errorProvider.SetError(control.Parent is SettingsInputFrame frame ? frame : control, message);
     }
 
     private void TUNTAPUseCustomDNSCheckBox_CheckedChanged(object? sender, EventArgs? e)
     {
-        if (UseCustomDNSCheckBox.Checked)
-            TUNTAPDNSTextBox.Text = _settings.TUNTAP.DNS;
-        else
-            TUNTAPDNSTextBox.Text = "AioDNS";
+        if (!UseCustomDNSCheckBox.Checked && !TUNTAPDNSTextBox.ReadOnly)
+            _settings.TUNTAP.DNS = TUNTAPDNSTextBox.Text;
+        TUNTAPDNSTextBox.ReadOnly = !UseCustomDNSCheckBox.Checked;
+        TUNTAPDNSTextBox.Text = UseCustomDNSCheckBox.Checked ? _settings.TUNTAP.DNS : "AioDNS";
+        UiTheme.Apply(TUNTAPDNSTextBox);
     }
 
     private void GlobalBypassIPsButton_Click(object sender, EventArgs e)
@@ -442,53 +724,61 @@ public partial class SettingForm : BindingForm
         Show();
     }
 
+    private CoreProfileOptions ReadCoreOptions(ECoreType core)
+    {
+        var editor = core == ECoreType.Xray ? _xrayOptions : _singboxOptions;
+        if (editor != null)
+            return editor.ReadOptions();
+        try
+        {
+            return CoreOptionsEditor.ReadUnopenedOptions(core,
+                core == ECoreType.Xray ? _settings.V2RayConfig.Advanced : _settings.SingboxConfig.Advanced);
+        }
+        catch (CoreOptionsValidationException)
+        {
+            // Materialize only the failing page so the existing error/focus path can reveal the field.
+            return EnsureCoreOptions(core).ReadOptions();
+        }
+    }
+
+    private void EnsureInvalidCoreDefaults()
+    {
+        var xray = _settings.V2RayConfig;
+        if (_xrayOptions == null && (xray.GrpcItem.IdleTimeout is < 0 || xray.GrpcItem.HealthCheckTimeout is < 0 ||
+            xray.GrpcItem.InitialWindowsSize is < 0 || xray.Mux4RayItem.Concurrency is < -1 || xray.Mux4RayItem.XudpConcurrency is < -1))
+            EnsureCoreOptions(ECoreType.Xray);
+        if (_singboxOptions == null && _settings.SingboxConfig.Mux4SboxItem.MaxConnections < 0)
+            EnsureCoreOptions(ECoreType.Singbox);
+    }
+
     private async void ControlButton_Click(object sender, EventArgs e)
     {
         if (!ControlButton.Enabled)
             return;
         _saveStatus.Text = string.Empty;
-        Utils.Utils.ComponentIterator(this, component => Utils.Utils.ChangeControlForeColor(component, Color.Black));
-        _saveStatus.ForeColor = Color.Firebrick;
-
-        #region Check
-
-        var checkNotPassControl = GetInvalidateValueControls();
-
-        if (checkNotPassControl.Any())
+        _saveStatus.ForeColor = UiTheme.ErrorText;
+        EnsureInvalidCoreDefaults();
+        var invalid = GetInvalidateValueControls();
+        if (invalid.Count > 0)
         {
-            var failControl = checkNotPassControl.First();
-
-            // switch to fail control's tab page
-            var p = failControl.Parent;
-            while (p != null)
-            {
-                if (p is TabPage tabPage)
-                {
-                    TabControl.SelectedTab = tabPage;
-                    break;
-                }
-
-                p = p.Parent;
-            }
-
+            foreach (var control in invalid)
+                SetSettingError(control, i18N.Translate("Invalid value"));
+            _saveStatus.Text = i18N.Translate("Review the highlighted setting before saving.");
+            SettingsSection.Reveal(invalid[0]);
             return;
         }
 
-        #endregion
-
-        var optionsPage = _xrayAdvancedPage;
         try
         {
-            var xray = _xrayOptions.ReadOptions();
-            optionsPage = _singboxAdvancedPage;
-            var singbox = _singboxOptions.ReadOptions();
+            var xray = ReadCoreOptions(ECoreType.Xray);
+            var singbox = ReadCoreOptions(ECoreType.Singbox);
             SaveBinds();
             _settings.V2RayConfig.Advanced = xray;
             _settings.SingboxConfig.Advanced = singbox;
         }
         catch (CoreOptionsValidationException)
         {
-            TabControl.SelectedTab = optionsPage;
+            _saveStatus.Text = i18N.Translate("Review the highlighted setting before saving.");
             return;
         }
         catch (MessageException exception)
@@ -499,6 +789,7 @@ public partial class SettingForm : BindingForm
 
         var saveFailureMessage = i18N.Translate("Could not save settings. Your previous settings were kept.");
         ControlButton.Enabled = false;
+        _cancelButton.Enabled = false;
         try
         {
             if (!await Configuration.SavePreferencesAsync(_settings))
@@ -515,30 +806,7 @@ public partial class SettingForm : BindingForm
         finally
         {
             ControlButton.Enabled = true;
-        }
-    }
-
-    private void OutboundDNSDeleteCurrentPictureBox_Click(object sender, EventArgs e)
-    {
-        var index = _settings.OutboundDNSs.IndexOf(OutboundDNSComboBox.Text);
-        if (index < 0)
-            return;
-        _settings.OutboundDNSs.RemoveAt(index);
-        _settings.OutboundDNS = _settings.OutboundDNSs.Count == 0
-            ? string.Empty : _settings.OutboundDNSs[Math.Min(index, _settings.OutboundDNSs.Count - 1)];
-        OutboundDNSComboBox.Items.Clear();
-        OutboundDNSComboBox.Items.AddRange(_settings.OutboundDNSs.ToArray());
-        OutboundDNSComboBox.Text = _settings.OutboundDNS;
-    }
-
-    private void OutboundDNSAddCurrentPictureBox_Click(object sender, EventArgs e)
-    {
-        if (!OutboundDNSComboBox.Text.IsNullOrWhiteSpace() && !_settings.OutboundDNSs.Contains(OutboundDNSComboBox.Text.TrimEx()))
-        {
-            _settings.OutboundDNS = OutboundDNSComboBox.Text;
-            _settings.OutboundDNSs.Add(_settings.OutboundDNS);
-            OutboundDNSComboBox.Items.Clear();
-            OutboundDNSComboBox.Items.AddRange(_settings.OutboundDNSs.ToArray());
+            _cancelButton.Enabled = true;
         }
     }
 }

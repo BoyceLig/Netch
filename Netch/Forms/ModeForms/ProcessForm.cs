@@ -82,6 +82,8 @@ public partial class ProcessForm : BindingForm
         }
 
         i18N.TranslateForm(this);
+        UiTheme.Apply(this);
+        UiTheme.PrimaryButton(ControlButton);
     }
 
     private void SelectButton_Click(object sender, EventArgs e)
@@ -144,6 +146,7 @@ public partial class ProcessForm : BindingForm
         else
         {
             _mode.WriteFile();
+            ModeService.Instance.Sort();
             MessageBoxX.Show(i18N.Translate("Mode updated successfully"));
         }
         Global.MainForm.ModeComboBox.SelectedItem = _mode;

@@ -21,6 +21,8 @@ public partial class GlobalBypassIPForm : Form
     private void GlobalBypassIPForm_Load(object sender, EventArgs e)
     {
         i18N.TranslateForm(this);
+        UiTheme.Apply(this);
+        UiTheme.PrimaryButton(ControlButton);
 
         IPListBox.Items.AddRange(_bypassIPs.Cast<object>().ToArray());
 

@@ -26,15 +26,23 @@ public partial class MainForm : Form
     #region Start
 
     private readonly Dictionary<string, object> _mainFormText = new();
+    private readonly ToolTip _actionToolTip;
 
     private bool _textRecorded;
+    private bool _updatingComboItems;
+    private Server[] _allServers = [];
+    private Mode[] _allModes = [];
+    private Server? _selectedServer;
+    private Mode? _selectedMode;
 
     public MainForm()
     {
         InitializeComponent();
+        _actionToolTip = new ToolTip(components);
         NotifyIcon.Icon = Icon = Resources.icon;
 
         AddAddServerToolStripMenuItems();
+        InitializeStyle();
 
         #region i18N Translations
 
@@ -61,7 +69,9 @@ public partial class MainForm : Form
 
     private void AddAddServerToolStripMenuItems()
     {
-        foreach (var serversUtil in ServerHelper.ServerUtilDictionary.Values.OrderBy(i => i.Priority).Where(i => !string.IsNullOrEmpty(i.FullName)))
+        foreach (var serversUtil in ServerHelper.ServerUtilDictionary.Values
+                     .Where(i => !string.IsNullOrEmpty(i.FullName))
+                     .OrderBy(i => i.FullName, StringComparer.OrdinalIgnoreCase))
         {
             var fullName = serversUtil.FullName;
             var control = new ToolStripMenuItem
@@ -84,7 +94,6 @@ public partial class MainForm : Form
         RecordSize();
 
         LoadServers();
-        SelectLastServer();
         DelayTestHelper.UpdateTick(true);
 
         ModeService.Instance.Load();
@@ -113,14 +122,65 @@ public partial class MainForm : Form
         Program.SingleInstance.StartListenServer();
     }
 
+    private int ScaleSize(int value) => (int)Math.Round(value * DeviceDpi / 96F);
+
+    private void InitializeStyle()
+    {
+        AutoSize = false;
+        UiTheme.Apply(this);
+        UiTheme.Apply(NotifyMenu);
+        UiTheme.PrimaryButton(ControlButton);
+
+        MenuStrip.Padding = new Padding(ScaleSize(12), ScaleSize(6), ScaleSize(12), ScaleSize(6));
+        StatusStrip.Padding = new Padding(ScaleSize(12), ScaleSize(5), ScaleSize(12), ScaleSize(5));
+        flowLayoutPanel1.WrapContents = false;
+        flowLayoutPanel1.MinimumSize = new Size(ScaleSize(768), 0);
+        ConfigurationGroupBox.Width = ProfileGroupBox.Width = ButtomControlContainerControl.Width = ScaleSize(762);
+        ConfigurationGroupBox.Padding = ProfileGroupBox.Padding = new Padding(ScaleSize(12), ScaleSize(8), ScaleSize(12), ScaleSize(12));
+        ConfigurationGroupBox.Margin = new Padding(ScaleSize(3), 0, ScaleSize(3), 0);
+        ProfileGroupBox.Margin = new Padding(ScaleSize(3), ScaleSize(12), ScaleSize(3), 0);
+        configLayoutPanel.Dock = ProfileTable.Dock = DockStyle.Top;
+        configLayoutPanel.ColumnStyles.Clear();
+        configLayoutPanel.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
+        configLayoutPanel.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
+        configLayoutPanel.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, ScaleSize(128)));
+        foreach (Control control in configLayoutPanel.Controls)
+            control.Margin = new Padding(ScaleSize(4));
+        foreach (var combo in new[] { ServerComboBox, ModeComboBox })
+            combo.ItemHeight = Math.Max(combo.Font.Height + ScaleSize(8), ScaleSize(26));
+        foreach (var actions in new[] { tableLayoutPanel2, tableLayoutPanel3 })
+        {
+            actions.Anchor = AnchorStyles.Left;
+            actions.Size = new Size(ScaleSize(120), ScaleSize(30));
+        }
+        foreach (var action in new[] { EditServerPictureBox, DeleteServerPictureBox, SpeedPictureBox, CopyLinkPictureBox, EditModePictureBox, DeleteModePictureBox })
+            action.FlatAppearance.BorderSize = 0;
+
+        ButtomControlContainerControl.Height = ScaleSize(48);
+        ButtomControlContainerControl.Margin = new Padding(ScaleSize(3), ScaleSize(8), ScaleSize(3), 0);
+        SettingsButton.Size = new Size(ScaleSize(96), ScaleSize(36));
+        SettingsButton.Location = new Point(0, ScaleSize(6));
+        SettingsButton.Anchor = AnchorStyles.Top | AnchorStyles.Left;
+        ControlButton.Size = new Size(ScaleSize(108), ScaleSize(36));
+        ControlButton.Location = new Point(ButtomControlContainerControl.Width - ControlButton.Width, ScaleSize(6));
+        ControlButton.Anchor = AnchorStyles.Top | AnchorStyles.Right;
+        UpdateMainLayout();
+    }
+
+    private void UpdateMainLayout()
+    {
+        ConfigurationGroupBox.Height = configLayoutPanel.PreferredSize.Height +
+            ConfigurationGroupBox.Height - ConfigurationGroupBox.DisplayRectangle.Height;
+        ProfileGroupBox.Height = ProfileTable.PreferredSize.Height + ProfileGroupBox.Height - ProfileGroupBox.DisplayRectangle.Height;
+        flowLayoutPanel1.Location = new Point(ScaleSize(16), MenuStrip.Bottom + ScaleSize(12));
+        flowLayoutPanel1.PerformLayout();
+        ClientSize = new Size(flowLayoutPanel1.Right + ScaleSize(16), flowLayoutPanel1.Bottom + ScaleSize(12) + StatusStrip.Height);
+    }
+
     private void RecordSize()
     {
         RecordDelaySize();
-
-        _configurationGroupBoxHeight = ConfigurationGroupBox.Height;
-        _profileConfigurationHeight = ConfigurationGroupBox.Controls[0].Height / 3; // 因为 AutoSize, 所以得到的是Controls的总高度
-        _profileGroupBoxPaddingHeight = ProfileGroupBox.Height - ProfileTable.Height;
-        _profileTableHeight = ProfileTable.Height;
+        UpdateMainLayout();
     }
 
     private void TranslateControls()
@@ -137,6 +197,7 @@ public partial class MainForm : Form
                     {
                         case TextBoxBase:
                         case ListControl:
+                        case SearchableSelector:
                             break;
                         case Control c:
                             if (string.IsNullOrWhiteSpace(c.Name) || _mainFormText.ContainsKey(c.Name) || string.IsNullOrWhiteSpace(c.Text))
@@ -178,6 +239,7 @@ public partial class MainForm : Form
             {
                 case TextBoxBase:
                 case ListControl:
+                case SearchableSelector:
                     break;
                 case Control c:
                     if (_mainFormText.ContainsKey(c.Name))
@@ -212,8 +274,19 @@ public partial class MainForm : Form
         UsedBandwidthLabel.Text = $@"{i18N.Translate("Used", ": ")}0 KB";
         State = State;
         VersionLabel.Text = UpdateChecker.Version;
+        foreach (var (button, text) in new[]
+        {
+            (EditServerPictureBox, "Edit server"), (DeleteServerPictureBox, "Delete server"),
+            (SpeedPictureBox, "Test server delay"), (CopyLinkPictureBox, "Copy share link"),
+            (EditModePictureBox, "Edit mode"), (DeleteModePictureBox, "Delete mode")
+        })
+        {
+            button.AccessibleName = i18N.Translate(text);
+            _actionToolTip.SetToolTip(button, button.AccessibleName);
+        }
         RecordDelaySize();
-        ServerComboBox.Invalidate();
+        ServerComboBox.RefreshItems();
+        UpdateMainLayout();
     }
 
     #endregion
@@ -247,16 +320,20 @@ public partial class MainForm : Form
             throw new ArgumentNullException(nameof(sender));
 
         var util = (IServerUtil?)((ToolStripMenuItem)sender).Tag;
-
-
-        Hide();
         ArgumentNullException.ThrowIfNull(util);
-        util.Create();
-
+        Enabled = false;
+        try
+        {
+            util.Create();
+        }
+        finally
+        {
+            Enabled = true;
+            Activate();
+        }
 
         LoadServers();
         await Configuration.SaveAsync();
-        Show();
     }
 
     #endregion
@@ -265,16 +342,14 @@ public partial class MainForm : Form
 
     private void CreateProcessModeToolStripButton_Click(object sender, EventArgs e)
     {
-        Hide();
-        new ProcessForm().ShowDialog();
-        Show();
+        using var form = new ProcessForm();
+        form.ShowDialog(this);
     }
 
     private void createRouteTableModeToolStripMenuItem_Click(object sender, EventArgs e)
     {
-        Hide();
-        new RouteForm().ShowDialog();
-        Show();
+        using var form = new RouteForm();
+        form.ShowDialog(this);
     }
 
     private void ReloadModesToolStripMenuItem_Click(object sender, EventArgs e)
@@ -296,10 +371,31 @@ public partial class MainForm : Form
 
     private void ManageSubscriptionLinksToolStripMenuItem_Click(object sender, EventArgs e)
     {
-        Hide();
-        new SubscriptionForm().ShowDialog();
+        using var form = new SubscriptionForm();
+        form.ShowDialog(this);
         LoadServers();
-        Show();
+    }
+
+    private void SubscriptionToolStripMenuItem_DropDownOpening(object? sender, EventArgs e)
+    {
+        UpdateCurrentSubscriptionToolStripMenuItem.Enabled = UpdateCurrentSubscriptionUseProxyToolStripMenuItem.Enabled =
+            SubscriptionUtil.FindSubscription(ServerComboBox.SelectedItem as Server)?.Enable == true;
+    }
+
+    private async void UpdateCurrentSubscriptionUseProxyToolStripMenuItem_Click(object sender, EventArgs e)
+    {
+        if (ServerComboBox.SelectedItem is Server server &&
+            SubscriptionUtil.FindSubscription(server) is { Enable: true } subscription)
+            await UpdateSubscriptionsThroughProxyAsync(server, subscription);
+    }
+
+    private async void UpdateCurrentSubscriptionToolStripMenuItem_Click(object sender, EventArgs e)
+    {
+        var subscription = SubscriptionUtil.FindSubscription(ServerComboBox.SelectedItem as Server);
+        if (subscription?.Enable != true)
+            return;
+
+        await UpdateServersFromSubscriptionAsync(subscription: subscription);
     }
 
     private async void UpdateServersFromSubscriptionLinksToolStripMenuItem_NoProxy_Click(object sender, EventArgs e)
@@ -317,38 +413,41 @@ public partial class MainForm : Form
             MessageBoxX.Show(i18N.Translate("Please select a server first"));
             return;
         }
+        await UpdateSubscriptionsThroughProxyAsync(server);
+    }
+
+    private async Task UpdateSubscriptionsThroughProxyAsync(Server server, Subscription? subscription = null)
+    {
         Enabled = false;
+        var ownsProxy = MainController.Socks5Server == null;
         try
         {
-            try
-            {
+            if (ownsProxy)
                 await MainController.StartAsync(server);
-            }
-            catch (Exception exception)
-            {
-                await MainController.StopAsync();
-                MessageBoxX.Show(exception.Message, LogLevel.ERROR);
-                return;
-            }
 
-            try
-            {
-                await UpdateServersFromSubscriptionAsync($"127.0.0.1:{Global.Settings.Socks5LocalPort}");
-                //await UpdateServersFromSubscriptionAsync($"127.0.0.1:10808");
-            }
-            finally
-            {
-                // Never leave the temporary proxy core running.
-                await StopCoreAsync();
-            }
+            var proxy = MainController.Socks5Server ?? throw new MessageException(i18N.Translate("The local SOCKS proxy did not start"));
+            var address = new UriBuilder("socks5", proxy.Address, proxy.Port).Uri.AbsoluteUri;
+            await UpdateServersFromSubscriptionAsync(address, subscription);
+        }
+        catch (Exception exception)
+        {
+            MessageBoxX.Show(exception.Message, LogLevel.ERROR);
         }
         finally
         {
-            Enabled = true;
+            try
+            {
+                if (ownsProxy)
+                    await StopCoreAsync();
+            }
+            finally
+            {
+                Enabled = true;
+            }
         }
     }
 
-    private async Task UpdateServersFromSubscriptionAsync(string? serverProxy = null)
+    private async Task UpdateServersFromSubscriptionAsync(string? serverProxy = null, Subscription? subscription = null)
     {
         void DisableItems(bool v)
         {
@@ -366,14 +465,21 @@ public partial class MainForm : Form
 
         try
         {
-            await SubscriptionUtil.UpdateServersAsync(serverProxy);
+            if (subscription == null)
+                await SubscriptionUtil.UpdateServersAsync(serverProxy);
+            else if (!await SubscriptionUtil.UpdateSubscriptionAsync(subscription, serverProxy))
+            {
+                StatusText(i18N.Translate("Subscription was not updated"));
+                return;
+            }
 
-            LoadServers();
+            LoadServersAfterSubscriptionUpdate();
             await Configuration.SaveAsync();
             StatusText(i18N.Translate("Servers updated"));
         }
         catch (Exception e)
         {
+            StatusText(i18N.Translate("Failed"));
             NotifyTip(i18N.Translate("Unhandled update servers error") + "\n" + e.Message, info: false);
             Log.Error(e, "Unhandled Update servers error");
         }
@@ -440,6 +546,11 @@ public partial class MainForm : Form
     private void SingboxWebsiteToolStripMenuItem_Click(object sender, EventArgs e)
     {
         Utils.Utils.Open("https://github.com/SagerNet/sing-box");
+    }
+
+    private void MihomoWebsiteToolStripMenuItem_Click(object sender, EventArgs e)
+    {
+        Utils.Utils.Open("https://wiki.metacubex.one/");
     }
 
     private void OpenDirectoryToolStripMenuItem_Click(object sender, EventArgs e)
@@ -599,9 +710,8 @@ public partial class MainForm : Form
 
     private void AboutToolStripButton_Click(object sender, EventArgs e)
     {
-        Hide();
-        new AboutForm().ShowDialog();
-        Show();
+        using var form = new AboutForm();
+        form.ShowDialog(this);
     }
 
     private void fAQToolStripMenuItem_Click(object sender, EventArgs e)
@@ -681,7 +791,7 @@ public partial class MainForm : Form
                 {
                     if (Global.Settings.StartedPingInterval >= 0)
                     {
-                        await server.PingAsync(cts.Token);
+                        await server.PingAsync(cts.Token, background: true);
                         await Task.Delay((int)Math.Min(int.MaxValue, Math.Max(1L, Global.Settings.StartedPingInterval) * 1000), cts.Token);
                     }
                     else
@@ -721,14 +831,14 @@ public partial class MainForm : Form
     {
         var oldSettings = Global.Settings.ShallowCopy();
 
-        Hide();
-        new SettingForm(this).ShowDialog();
+        using var form = new SettingForm(this);
+        form.ShowDialog(this);
 
         if (oldSettings.Language != Global.Settings.Language)
         {
             i18N.Load(Global.Settings.Language);
             TranslateControls();
-            LoadModes();
+            ModeService.Instance.Sort();
             LoadProfiles();
         }
 
@@ -737,8 +847,6 @@ public partial class MainForm : Form
 
         if (oldSettings.ProfileCount != Global.Settings.ProfileCount)
             LoadProfiles();
-
-        Show();
     }
 
     #endregion
@@ -746,7 +854,31 @@ public partial class MainForm : Form
     #region Server
 
     private readonly HashSet<Server> _observedDelayServers = new();
-    private int _delayRefreshQueued;
+    private readonly HashSet<Server> _pendingDelayRefresh = new();
+
+    private void SetSelectorItems<T>(SearchableSelector selector, IReadOnlyCollection<T> items, T? selectedItem) where T : class
+    {
+        _updatingComboItems = true;
+        try
+        {
+            selector.SetItems(items.Cast<object>(), selectedItem);
+        }
+        finally
+        {
+            _updatingComboItems = false;
+        }
+    }
+
+    private void ComboBox_SelectedIndexChanged(object? sender, EventArgs e)
+    {
+        if (_updatingComboItems)
+            return;
+
+        if (sender == ServerComboBox)
+            _selectedServer = ServerComboBox.SelectedItem as Server;
+        else if (sender == ModeComboBox)
+            _selectedMode = ModeComboBox.SelectedItem as Mode;
+    }
 
     private void LoadServers()
     {
@@ -754,50 +886,96 @@ public partial class MainForm : Form
             server.DelayChanged -= Server_DelayChanged;
         _observedDelayServers.Clear();
 
-        var servers = Global.Settings.Server.ToArray();
-        foreach (var server in servers)
+        var subscriptionOrder = new Dictionary<string, int>(StringComparer.Ordinal);
+        for (var index = 0; index < Global.Settings.Subscription.Count; index++)
+            subscriptionOrder.TryAdd(Global.Settings.Subscription[index].Remark, index);
+
+        _allServers = Global.Settings.Server
+            .Select((server, index) => (Server: server, Index: index))
+            .OrderBy(item => subscriptionOrder.TryGetValue(item.Server.Group, out var rank) ? rank : int.MaxValue)
+            .ThenBy(item => item.Index)
+            .Select(item => item.Server)
+            .ToArray();
+
+        foreach (var server in _allServers)
             if (_observedDelayServers.Add(server))
                 server.DelayChanged += Server_DelayChanged;
 
-        ServerComboBox.Items.Clear();
-        ServerComboBox.Items.AddRange(servers.Cast<object>().ToArray());
         SelectLastServer();
     }
 
     private void Server_DelayChanged(object? sender, EventArgs e)
     {
-        if (IsDisposed || !IsHandleCreated || Interlocked.Exchange(ref _delayRefreshQueued, 1) != 0)
+        if (sender is not Server server || IsDisposed || !IsHandleCreated)
             return;
+        lock (_pendingDelayRefresh)
+        {
+            if (!_pendingDelayRefresh.Add(server) || _pendingDelayRefresh.Count != 1)
+                return;
+        }
         try
         {
             BeginInvoke((Action)(() =>
             {
-                Interlocked.Exchange(ref _delayRefreshQueued, 0);
+                HashSet<Server> changed;
+                lock (_pendingDelayRefresh)
+                {
+                    changed = new HashSet<Server>(_pendingDelayRefresh);
+                    _pendingDelayRefresh.Clear();
+                }
                 if (!IsDisposed)
-                    ServerComboBox.Invalidate();
+                    ServerComboBox.InvalidateItemRegions(item => item is Server node && changed.Contains(node), GetDelayBadgeBounds);
             }));
         }
         catch (InvalidOperationException)
         {
-            Interlocked.Exchange(ref _delayRefreshQueued, 0);
+            lock (_pendingDelayRefresh)
+                _pendingDelayRefresh.Clear();
         }
+    }
+
+    private void LoadServersAfterSubscriptionUpdate()
+    {
+        var previous = _selectedServer;
+        if (previous != null && !Global.Settings.Server.Contains(previous))
+        {
+            // Subscription updates replace node objects and invalidate their old list indexes.
+            _selectedServer = Global.Settings.Server.FirstOrDefault(server => server.Group == previous.Group &&
+                    server.ConfigType == previous.ConfigType && server.Address == previous.Address &&
+                    server.Port == previous.Port && server.Remarks == previous.Remarks)
+                ?? Global.Settings.Server.FirstOrDefault(server => server.Group == previous.Group);
+            Global.Settings.ServerComboBoxSelectedIndex = _selectedServer == null ? -1 : Global.Settings.Server.IndexOf(_selectedServer);
+        }
+        LoadServers();
     }
 
     private void SelectLastServer()
     {
-        // 如果值合法，选中该位置
-        if (Global.Settings.ServerComboBoxSelectedIndex > 0 && Global.Settings.ServerComboBoxSelectedIndex < ServerComboBox.Items.Count)
-            ServerComboBox.SelectedIndex = Global.Settings.ServerComboBoxSelectedIndex;
-        // 如果值非法，且当前 ServerComboBox 中有元素，选择第一个位置
-        else if (ServerComboBox.Items.Count > 0)
-            ServerComboBox.SelectedIndex = 0;
+        var selected = _selectedServer != null && _allServers.Contains(_selectedServer)
+            ? _selectedServer
+            : Global.Settings.ServerComboBoxSelectedIndex >= 0 && Global.Settings.ServerComboBoxSelectedIndex < Global.Settings.Server.Count
+                ? Global.Settings.Server[Global.Settings.ServerComboBoxSelectedIndex]
+                : _allServers.FirstOrDefault();
 
-        // 如果当前 ServerComboBox 中没元素，不做处理
+        _selectedServer = selected;
+        Global.Settings.ServerComboBoxSelectedIndex = selected == null ? -1 : Global.Settings.Server.IndexOf(selected);
+        SetSelectorItems(ServerComboBox, _allServers, selected);
     }
 
     private void ServerComboBox_SelectionChangeCommitted(object sender, EventArgs o)
     {
-        Global.Settings.ServerComboBoxSelectedIndex = ServerComboBox.SelectedIndex;
+        if (ServerComboBox.SelectedItem is not Server server)
+            return;
+
+        _selectedServer = server;
+        Global.Settings.ServerComboBoxSelectedIndex = Global.Settings.Server.IndexOf(server);
+    }
+
+    private void SelectServer(Server server)
+    {
+        _selectedServer = server;
+        Global.Settings.ServerComboBoxSelectedIndex = Global.Settings.Server.IndexOf(server);
+        SetSelectorItems(ServerComboBox, _allServers, server);
     }
 
     private async void EditServerPictureBox_Click(object sender, EventArgs e)
@@ -809,11 +987,18 @@ public partial class MainForm : Form
             return;
         }
 
-        Hide();
-        ServerHelper.GetUtilByTypeName(server.ConfigType.ToString()).Edit(server);
+        Enabled = false;
+        try
+        {
+            ServerHelper.GetUtilByTypeName(server.ConfigType.ToString()).Edit(server);
+        }
+        finally
+        {
+            Enabled = true;
+            Activate();
+        }
         LoadServers();
         await Configuration.SaveAsync();
-        Show();
     }
 
     public async void SpeedPictureBox_Click(object sender, EventArgs e)
@@ -823,7 +1008,6 @@ public partial class MainForm : Form
         {
             if (IsDisposed)
                 return;
-            ServerComboBox.Invalidate();
             if (uiGeneration == _connectionUiGeneration)
                 StatusText();
         }
@@ -895,37 +1079,38 @@ public partial class MainForm : Form
             return;
         }
 
-        ModeComboBox.Items.Clear();
-        ModeComboBox.Items.AddRange(Global.Modes.Cast<object>().ToArray());
+        _allModes = Global.Modes.ToArray();
         ModeComboBox.Tag = null;
         SelectLastMode();
     }
 
     private void SelectLastMode()
     {
-        // 如果值合法，选中该位置
-        if (Global.Settings.ModeComboBoxSelectedIndex > 0 && Global.Settings.ModeComboBoxSelectedIndex < ModeComboBox.Items.Count)
-            ModeComboBox.SelectedIndex = Global.Settings.ModeComboBoxSelectedIndex;
-        // 如果值非法，且当前 ModeComboBox 中有元素，选择第一个位置
-        else if (ModeComboBox.Items.Count > 0)
-            ModeComboBox.SelectedIndex = 0;
+        var selected = _selectedMode != null && _allModes.Contains(_selectedMode)
+            ? _selectedMode
+            : Global.Settings.ModeComboBoxSelectedIndex >= 0 && Global.Settings.ModeComboBoxSelectedIndex < _allModes.Length
+                ? _allModes[Global.Settings.ModeComboBoxSelectedIndex]
+                : _allModes.FirstOrDefault();
 
-        // 如果当前 ModeComboBox 中没元素，不做处理
+        _selectedMode = selected;
+        if (selected != null)
+            Global.Settings.ModeComboBoxSelectedIndex = Array.IndexOf(_allModes, selected);
+        SetSelectorItems(ModeComboBox, _allModes, selected);
     }
 
     private void ModeComboBox_SelectionChangeCommitted(object sender, EventArgs o)
     {
-        try
-        {
-            if (ModeComboBox.SelectedItem as Mode != null)
-            {
-                Global.Settings.ModeComboBoxSelectedIndex = Global.Modes.IndexOf((Mode)ModeComboBox.SelectedItem);
-            }
-        }
-        catch
-        {
-            Global.Settings.ModeComboBoxSelectedIndex = 0;
-        }
+        if (ModeComboBox.SelectedItem is not Mode mode)
+            return;
+
+        _selectedMode = mode;
+        Global.Settings.ModeComboBoxSelectedIndex = Array.IndexOf(_allModes, mode);
+    }
+
+    private void SelectMode(Mode mode)
+    {
+        _selectedMode = mode;
+        SetSelectorItems(ModeComboBox, _allModes, mode);
     }
 
     private void EditModePictureBox_Click(object sender, EventArgs e)
@@ -948,14 +1133,12 @@ public partial class MainForm : Form
         switch (mode.Type)
         {
             case ModeType.ProcessMode:
-                Hide();
-                new ProcessForm(mode).ShowDialog();
-                Show();
+                using (var form = new ProcessForm(mode))
+                    form.ShowDialog(this);
                 break;
             case ModeType.TunMode:
-                Hide();
-                new RouteForm(mode).ShowDialog();
-                Show();
+                using (var form = new RouteForm(mode))
+                    form.ShowDialog(this);
                 break;
             case ModeType.ShareMode:
             // throw new NotImplementedException();
@@ -985,69 +1168,60 @@ public partial class MainForm : Form
 
     #region Profile
 
-    private int _configurationGroupBoxHeight;
-    private int _profileConfigurationHeight;
-    private int _profileGroupBoxPaddingHeight;
-    private int _profileTableHeight;
-
     private void LoadProfiles()
     {
-        // Clear
-        foreach (var button in ProfileTable.Controls)
-            ((Button)button).Dispose();
-
-        ProfileTable.Controls.Clear();
-        ProfileTable.ColumnStyles.Clear();
-        ProfileTable.RowStyles.Clear();
-
-        var profileCount = Global.Settings.ProfileCount;
-        if (profileCount == 0)
+        flowLayoutPanel1.SuspendLayout();
+        ProfileTable.SuspendLayout();
+        try
         {
-            // Hide Profile GroupBox, Change window size
-            configLayoutPanel.RowStyles[2].SizeType = SizeType.Percent;
-            configLayoutPanel.RowStyles[2].Height = 0;
-            ProfileGroupBox.Visible = false;
+            foreach (var button in ProfileTable.Controls.Cast<Control>().ToArray())
+                button.Dispose();
+            ProfileTable.Controls.Clear();
+            ProfileTable.ColumnStyles.Clear();
+            ProfileTable.RowStyles.Clear();
 
-            ConfigurationGroupBox.Height = _configurationGroupBoxHeight - _profileConfigurationHeight;
-        }
-        else
-        {
-            // Load Profiles
-
-            if (Global.Settings.ProfileTableColumnCount == 0)
-                Global.Settings.ProfileTableColumnCount = 5;
-
-            var columnCount = Global.Settings.ProfileTableColumnCount;
-
-            ProfileTable.ColumnCount = profileCount >= columnCount ? columnCount : profileCount;
-            ProfileTable.RowCount = (int)Math.Ceiling(profileCount / (float)columnCount);
-
-            for (var i = 0; i < profileCount; ++i)
+            var profileCount = Global.Settings.ProfileCount;
+            var showProfiles = profileCount > 0;
+            var profileRow = configLayoutPanel.GetRow(ProfileNameText);
+            ProfileLabel.Visible = ProfileNameText.Visible = ProfileGroupBox.Visible = showProfiles;
+            configLayoutPanel.RowStyles[profileRow].SizeType = showProfiles ? SizeType.AutoSize : SizeType.Absolute;
+            configLayoutPanel.RowStyles[profileRow].Height = 0;
+            ProfileTable.RowCount = 0;
+            if (showProfiles)
             {
-                var profile = Global.Settings.Profiles.SingleOrDefault(p => p.Index == i);
-                var b = new Button
+                if (Global.Settings.ProfileTableColumnCount == 0)
+                    Global.Settings.ProfileTableColumnCount = 5;
+                var columnCount = Global.Settings.ProfileTableColumnCount;
+                ProfileTable.ColumnCount = Math.Min(profileCount, columnCount);
+                ProfileTable.RowCount = (int)Math.Ceiling(profileCount / (float)columnCount);
+                for (var i = 0; i < profileCount; ++i)
                 {
-                    Dock = DockStyle.Fill,
-                    Text = profile?.ProfileName ?? i18N.Translate("None"),
-                    Tag = profile
-                };
-
-                b.Click += ProfileButton_Click;
-                ProfileTable.Controls.Add(b, i % columnCount, i / columnCount);
+                    var profile = Global.Settings.Profiles.SingleOrDefault(p => p.Index == i);
+                    var button = new Button
+                    {
+                        Dock = DockStyle.Fill,
+                        AutoEllipsis = true,
+                        MinimumSize = new Size(0, ScaleSize(34)),
+                        Margin = new Padding(ScaleSize(4)),
+                        Text = profile?.ProfileName ?? i18N.Translate("None"),
+                        Tag = profile
+                    };
+                    UiTheme.Apply(button);
+                    button.Click += ProfileButton_Click;
+                    ProfileTable.Controls.Add(button, i % columnCount, i / columnCount);
+                }
+                for (var i = 0; i < ProfileTable.RowCount; i++)
+                    ProfileTable.RowStyles.Add(new RowStyle(SizeType.Absolute, ScaleSize(42)));
+                for (var i = 0; i < ProfileTable.ColumnCount; i++)
+                    ProfileTable.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100F / ProfileTable.ColumnCount));
             }
-
-            // equal column
-            for (var i = 1; i <= ProfileTable.RowCount; i++)
-                ProfileTable.RowStyles.Add(new RowStyle(SizeType.Percent, 1));
-
-            for (var i = 1; i <= ProfileTable.ColumnCount; i++)
-                ProfileTable.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 1));
-
-            configLayoutPanel.RowStyles[2].SizeType = SizeType.AutoSize;
-            ProfileGroupBox.Visible = true;
-            ProfileGroupBox.Height = ProfileTable.RowCount * _profileTableHeight + _profileGroupBoxPaddingHeight;
-            ConfigurationGroupBox.Height = _configurationGroupBoxHeight;
         }
+        finally
+        {
+            ProfileTable.ResumeLayout(true);
+            flowLayoutPanel1.ResumeLayout(true);
+        }
+        UpdateMainLayout();
     }
 
     private async void ProfileButton_Click([NotNull] object? sender, EventArgs? e)
@@ -1108,8 +1282,8 @@ public partial class MainForm : Form
         {
             ProfileNameText.Text = profile.ProfileName;
 
-            var server = ServerComboBox.Items.Cast<Server>().FirstOrDefault(s => s.Remarks.Equals(profile.ServerRemark));
-            var mode = ModeComboBox.Items.Cast<Mode>().FirstOrDefault(m => m.Remark.Any(s => s.Value.Equals(profile.ModeRemark)));
+            var server = _allServers.FirstOrDefault(s => s.Remarks.Equals(profile.ServerRemark));
+            var mode = _allModes.FirstOrDefault(m => m.Remark.Any(s => s.Value.Equals(profile.ModeRemark)));
 
             if (server == null)
                 throw new MessageException("Server not found.");
@@ -1118,8 +1292,8 @@ public partial class MainForm : Form
                 throw new MessageException("Mode not found.");
 
             // set active server and mode
-            ServerComboBox.SelectedItem = server;
-            ModeComboBox.SelectedItem = mode;
+            SelectServer(server);
+            SelectMode(mode);
         }
         catch (MessageException exception)
         {
@@ -1227,7 +1401,10 @@ public partial class MainForm : Form
             var generation = MainController.ConnectionGeneration;
             var stopTask = StopCoreAsync(expectedController);
             var uiGeneration = _connectionUiGeneration;
-            if (!await stopTask)
+            // The assembly-level weaver applies ConfigureAwait(false) to this lambda even though the form
+            // opts out, which would leave the report on a worker thread. Stay on the UI thread so the
+            // status update is applied before this method returns and the tip is not shown off-thread.
+            if (!await stopTask.ConfigureAwait(true))
                 return false;
             if (IsDisposed || uiGeneration != _connectionUiGeneration || generation != MainController.ConnectionGeneration ||
                 MainController.ServerController != null || State != State.Stopped)
@@ -1762,13 +1939,12 @@ public partial class MainForm : Form
 
     #region ComboBox_DrawItem
 
-    private readonly SolidBrush _greenBrush = new(Color.FromArgb(50, 255, 56));
     private int _numberBoxWidth;
 
     private void RecordDelaySize()
     {
         _numberBoxWidth = new[] { "Untested", "Testing", "Unreachable", "Error", "999 ms" }
-            .Max(text => TextRenderer.MeasureText(i18N.Translate(text), ServerComboBox.Font).Width) + 8;
+            .Max(text => TextRenderer.MeasureText(i18N.Translate(text), ServerComboBox.Font).Width) + ScaleSize(16);
     }
 
     private static string GetDelayText(int delay) => delay switch
@@ -1780,55 +1956,59 @@ public partial class MainForm : Form
         _ => i18N.TranslateFormat("{0} ms", delay)
     };
 
+    private Rectangle GetDelayBadgeBounds(Rectangle row)
+    {
+        var width = Math.Min(_numberBoxWidth, row.Width / 3);
+        return new Rectangle(row.Right - width - ScaleSize(4), row.Top + ScaleSize(3),
+            width, Math.Max(1, row.Height - ScaleSize(6)));
+    }
+
     private void ComboBox_DrawItem(object sender, DrawItemEventArgs e)
     {
-        if (sender is not ComboBox cbx)
+        if (sender is not SearchableSelector comboBox)
             return;
 
-        // 绘制背景颜色
-        e.Graphics.FillRectangle(Brushes.White, e.Bounds);
-
-        if (e.Index < 0)
+        var disabled = !comboBox.Enabled || (e.State & DrawItemState.Disabled) != 0;
+        var selected = !disabled && (e.State & DrawItemState.Selected) != 0;
+        var background = selected ? UiTheme.Selection : disabled ? UiTheme.WindowBackground : UiTheme.Surface;
+        var foreground = disabled ? SystemColors.GrayText : selected ? UiTheme.SelectionText : UiTheme.Text;
+        using var brush = new SolidBrush(background);
+        e.Graphics.FillRectangle(brush, e.Bounds);
+        if (e.Index < 0 || e.Index >= comboBox.Items.Count)
             return;
 
-
-        var cbxItem = cbx.Items[e.Index];
-        ArgumentNullException.ThrowIfNull(cbxItem);
-        // 绘制 备注/名称 字符串
-        TextRenderer.DrawText(e.Graphics, cbxItem.ToString(), cbx.Font, e.Bounds, Color.Black, TextFormatFlags.Left);
-
-        switch (cbx.Items[e.Index])
+        var item = comboBox.Items[e.Index];
+        var textBounds = Rectangle.Inflate(e.Bounds, -ScaleSize(6), 0);
+        if (item is Server server)
         {
-            case Server item:
-                {
-                    var delay = item.Delay;
-                    var numBoxBackBrush = delay switch { > 200 => Brushes.Red, > 80 => Brushes.Yellow, >= 0 => _greenBrush, -2 or -4 => Brushes.LightCoral, _ => Brushes.LightGray };
-                    var badgeWidth = Math.Min(_numberBoxWidth, e.Bounds.Width / 3);
-                    var badge = new Rectangle(e.Bounds.Right - badgeWidth, e.Bounds.Y, badgeWidth, e.Bounds.Height);
-                    e.Graphics.FillRectangle(numBoxBackBrush, badge);
-                    TextRenderer.DrawText(e.Graphics, GetDelayText(delay), cbx.Font, badge, Color.Black,
-                        TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter | TextFormatFlags.SingleLine | TextFormatFlags.EndEllipsis);
-
-                    break;
-                }
-            case Mode item:
-                {
-                    /*
-                    // 绘制 模式Box 底色
-                    e.Graphics.FillRectangle(Brushes.Gray, _numberBoxX, e.Bounds.Y, _numberBoxWidth, e.Bounds.Height);
-
-                    // 绘制 模式行数 字符串
-                    TextRenderer.DrawText(e.Graphics,
-                        item.Content.Count.ToString(),
-                        cbx.Font,
-                        new Point(_numberBoxX + _numberBoxWrap, e.Bounds.Y),
-                        Color.Black,
-                        TextFormatFlags.Left);
-                        */
-
-                    break;
-                }
+            var badge = GetDelayBadgeBounds(e.Bounds);
+            var delay = server.Delay;
+            var badgeBackground = delay switch
+            {
+                > 200 or -2 or -4 => UiTheme.ErrorBackground,
+                > 80 => UiTheme.WarningBackground,
+                >= 0 => UiTheme.SuccessBackground,
+                _ => UiTheme.WindowBackground
+            };
+            var badgeForeground = delay switch
+            {
+                > 200 or -2 or -4 => UiTheme.ErrorText,
+                > 80 => UiTheme.WarningText,
+                >= 0 => UiTheme.SuccessText,
+                _ => UiTheme.SecondaryText
+            };
+            using var badgeBrush = new SolidBrush(badgeBackground);
+            e.Graphics.FillRectangle(badgeBrush, badge);
+            TextRenderer.DrawText(e.Graphics, GetDelayText(delay), comboBox.Font, badge,
+                disabled ? SystemColors.GrayText : badgeForeground,
+                TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter | TextFormatFlags.SingleLine | TextFormatFlags.EndEllipsis |
+                TextFormatFlags.NoPrefix | TextFormatFlags.PreserveGraphicsClipping);
+            textBounds.Width = Math.Max(0, badge.Left - ScaleSize(6) - textBounds.Left);
         }
+        TextRenderer.DrawText(e.Graphics, item?.ToString(), comboBox.Font, textBounds, foreground,
+            TextFormatFlags.Left | TextFormatFlags.VerticalCenter | TextFormatFlags.SingleLine | TextFormatFlags.EndEllipsis |
+            TextFormatFlags.NoPrefix | TextFormatFlags.PreserveGraphicsClipping);
+        e.DrawFocusRectangle();
     }
 
     #endregion

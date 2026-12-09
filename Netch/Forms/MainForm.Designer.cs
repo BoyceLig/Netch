@@ -39,6 +39,8 @@
             SubscriptionToolStripMenuItem = new ToolStripMenuItem();
             ManageSubscriptionsToolStripMenuItem = new ToolStripMenuItem();
             toolStripSeparator1 = new ToolStripSeparator();
+            UpdateCurrentSubscriptionToolStripMenuItem = new ToolStripMenuItem();
+            UpdateCurrentSubscriptionUseProxyToolStripMenuItem = new ToolStripMenuItem();
             UpdateServersToolStripMenuItem_NoProxy = new ToolStripMenuItem();
             UpdateServersToolStripMenuItem_UseProxy = new ToolStripMenuItem();
             OptionsToolStripMenuItem = new ToolStripMenuItem();
@@ -52,6 +54,7 @@
             V2RayCoreToolStripMenuItem = new ToolStripMenuItem();
             XRayCireWebsiteToolStripMenuItem = new ToolStripMenuItem();
             SingboxWebsiteToolStripMenuItem = new ToolStripMenuItem();
+            MihomoWebsiteToolStripMenuItem = new ToolStripMenuItem();
             TUN2SocksWebsiteToolStripMenuItem = new ToolStripMenuItem();
             WinTUNWebSiteToolStripMenuItem = new ToolStripMenuItem();
             pcap2socksWebsiteToolStripMenuItem = new ToolStripMenuItem();
@@ -66,16 +69,16 @@
             ModeLabel = new Label();
             ServerLabel = new Label();
             ProfileNameText = new TextBox();
-            ModeComboBox = new ComboBox();
-            ServerComboBox = new ComboBox();
+            ModeComboBox = new SearchableSelector();
+            ServerComboBox = new SearchableSelector();
             tableLayoutPanel2 = new TableLayoutPanel();
-            EditServerPictureBox = new PictureBox();
-            CopyLinkPictureBox = new PictureBox();
-            DeleteServerPictureBox = new PictureBox();
-            SpeedPictureBox = new PictureBox();
+            EditServerPictureBox = new Button();
+            CopyLinkPictureBox = new Button();
+            DeleteServerPictureBox = new Button();
+            SpeedPictureBox = new Button();
             tableLayoutPanel3 = new TableLayoutPanel();
-            EditModePictureBox = new PictureBox();
-            DeleteModePictureBox = new PictureBox();
+            EditModePictureBox = new Button();
+            DeleteModePictureBox = new Button();
             StatusStrip = new StatusStrip();
             StatusLabel = new ToolStripStatusLabel();
             UsedBandwidthLabel = new ToolStripStatusLabel();
@@ -99,13 +102,7 @@
             ConfigurationGroupBox.SuspendLayout();
             configLayoutPanel.SuspendLayout();
             tableLayoutPanel2.SuspendLayout();
-            ((System.ComponentModel.ISupportInitialize)EditServerPictureBox).BeginInit();
-            ((System.ComponentModel.ISupportInitialize)CopyLinkPictureBox).BeginInit();
-            ((System.ComponentModel.ISupportInitialize)DeleteServerPictureBox).BeginInit();
-            ((System.ComponentModel.ISupportInitialize)SpeedPictureBox).BeginInit();
             tableLayoutPanel3.SuspendLayout();
-            ((System.ComponentModel.ISupportInitialize)EditModePictureBox).BeginInit();
-            ((System.ComponentModel.ISupportInitialize)DeleteModePictureBox).BeginInit();
             StatusStrip.SuspendLayout();
             NotifyMenu.SuspendLayout();
             ProfileGroupBox.SuspendLayout();
@@ -130,7 +127,7 @@
             ServerToolStripMenuItem.Margin = new Padding(3, 0, 0, 1);
             ServerToolStripMenuItem.Name = "ServerToolStripMenuItem";
             ServerToolStripMenuItem.Size = new Size(57, 21);
-            ServerToolStripMenuItem.Text = "Server";
+            ServerToolStripMenuItem.Text = "Add Server";
             // 
             // ImportServersFromClipboardToolStripMenuItem
             // 
@@ -170,11 +167,12 @@
             // 
             // SubscriptionToolStripMenuItem
             // 
-            SubscriptionToolStripMenuItem.DropDownItems.AddRange(new ToolStripItem[] { ManageSubscriptionsToolStripMenuItem, toolStripSeparator1, UpdateServersToolStripMenuItem_NoProxy, UpdateServersToolStripMenuItem_UseProxy });
+            SubscriptionToolStripMenuItem.DropDownItems.AddRange(new ToolStripItem[] { ManageSubscriptionsToolStripMenuItem, toolStripSeparator1, UpdateCurrentSubscriptionToolStripMenuItem, UpdateCurrentSubscriptionUseProxyToolStripMenuItem, UpdateServersToolStripMenuItem_NoProxy, UpdateServersToolStripMenuItem_UseProxy });
             SubscriptionToolStripMenuItem.Margin = new Padding(0, 0, 0, 1);
             SubscriptionToolStripMenuItem.Name = "SubscriptionToolStripMenuItem";
             SubscriptionToolStripMenuItem.Size = new Size(92, 21);
             SubscriptionToolStripMenuItem.Text = "Subscription";
+            SubscriptionToolStripMenuItem.DropDownOpening += SubscriptionToolStripMenuItem_DropDownOpening;
             // 
             // ManageSubscriptionsToolStripMenuItem
             // 
@@ -188,6 +186,18 @@
             toolStripSeparator1.Name = "toolStripSeparator1";
             toolStripSeparator1.Size = new Size(233, 6);
             // 
+            // UpdateCurrentSubscriptionToolStripMenuItem
+            //
+            UpdateCurrentSubscriptionToolStripMenuItem.Enabled = false;
+            UpdateCurrentSubscriptionToolStripMenuItem.Name = "UpdateCurrentSubscriptionToolStripMenuItem";
+            UpdateCurrentSubscriptionToolStripMenuItem.Size = new Size(236, 22);
+            UpdateCurrentSubscriptionToolStripMenuItem.Text = "Update current subscription (No Proxy)";
+            UpdateCurrentSubscriptionToolStripMenuItem.Click += UpdateCurrentSubscriptionToolStripMenuItem_Click;
+            UpdateCurrentSubscriptionUseProxyToolStripMenuItem.Enabled = false;
+            UpdateCurrentSubscriptionUseProxyToolStripMenuItem.Name = "UpdateCurrentSubscriptionUseProxyToolStripMenuItem";
+            UpdateCurrentSubscriptionUseProxyToolStripMenuItem.Text = "Update current subscription (Use Proxy)";
+            UpdateCurrentSubscriptionUseProxyToolStripMenuItem.Click += UpdateCurrentSubscriptionUseProxyToolStripMenuItem_Click;
+            //
             // UpdateServersToolStripMenuItem_NoProxy
             // 
             UpdateServersToolStripMenuItem_NoProxy.Name = "UpdateServersToolStripMenuItem_NoProxy";
@@ -247,7 +257,7 @@
             // 
             // HelpToolStripMenuItem
             // 
-            HelpToolStripMenuItem.DropDownItems.AddRange(new ToolStripItem[] { CheckForUpdateToolStripMenuItem, V2RayCoreToolStripMenuItem, XRayCireWebsiteToolStripMenuItem, SingboxWebsiteToolStripMenuItem, TUN2SocksWebsiteToolStripMenuItem, WinTUNWebSiteToolStripMenuItem, pcap2socksWebsiteToolStripMenuItem, FAQToolStripMenuItem });
+            HelpToolStripMenuItem.DropDownItems.AddRange(new ToolStripItem[] { CheckForUpdateToolStripMenuItem, FAQToolStripMenuItem, MihomoWebsiteToolStripMenuItem, pcap2socksWebsiteToolStripMenuItem, SingboxWebsiteToolStripMenuItem, TUN2SocksWebsiteToolStripMenuItem, V2RayCoreToolStripMenuItem, WinTUNWebSiteToolStripMenuItem, XRayCireWebsiteToolStripMenuItem });
             HelpToolStripMenuItem.Margin = new Padding(0, 0, 0, 1);
             HelpToolStripMenuItem.Name = "HelpToolStripMenuItem";
             HelpToolStripMenuItem.Size = new Size(47, 21);
@@ -281,6 +291,13 @@
             SingboxWebsiteToolStripMenuItem.Text = "Singbox Website";
             SingboxWebsiteToolStripMenuItem.Click += SingboxWebsiteToolStripMenuItem_Click;
             // 
+            // MihomoWebsiteToolStripMenuItem
+            //
+            MihomoWebsiteToolStripMenuItem.Name = "MihomoWebsiteToolStripMenuItem";
+            MihomoWebsiteToolStripMenuItem.Size = new Size(196, 22);
+            MihomoWebsiteToolStripMenuItem.Text = "Mihomo Website";
+            MihomoWebsiteToolStripMenuItem.Click += MihomoWebsiteToolStripMenuItem_Click;
+            //
             // TUN2SocksWebsiteToolStripMenuItem
             // 
             TUN2SocksWebsiteToolStripMenuItem.Name = "TUN2SocksWebsiteToolStripMenuItem";
@@ -429,31 +446,25 @@
             // ModeComboBox
             // 
             ModeComboBox.Dock = DockStyle.Fill;
-            ModeComboBox.DrawMode = DrawMode.OwnerDrawFixed;
-            ModeComboBox.DropDownStyle = ComboBoxStyle.DropDownList;
-            ModeComboBox.FormattingEnabled = true;
-            ModeComboBox.IntegralHeight = false;
             ModeComboBox.Location = new Point(54, 33);
             ModeComboBox.Name = "ModeComboBox";
-            ModeComboBox.Size = new Size(546, 24);
+            ModeComboBox.Size = new Size(546, 30);
             ModeComboBox.TabIndex = 2;
             ModeComboBox.DrawItem += ComboBox_DrawItem;
             ModeComboBox.SelectionChangeCommitted += ModeComboBox_SelectionChangeCommitted;
+            ModeComboBox.SelectedIndexChanged += ComboBox_SelectedIndexChanged;
             // 
             // ServerComboBox
             // 
             ServerComboBox.Dock = DockStyle.Fill;
-            ServerComboBox.DrawMode = DrawMode.OwnerDrawFixed;
-            ServerComboBox.DropDownStyle = ComboBoxStyle.DropDownList;
-            ServerComboBox.FormattingEnabled = true;
-            ServerComboBox.IntegralHeight = false;
             ServerComboBox.Location = new Point(54, 3);
             ServerComboBox.MaxDropDownItems = 16;
             ServerComboBox.Name = "ServerComboBox";
-            ServerComboBox.Size = new Size(546, 24);
+            ServerComboBox.Size = new Size(546, 30);
             ServerComboBox.TabIndex = 1;
             ServerComboBox.DrawItem += ComboBox_DrawItem;
             ServerComboBox.SelectionChangeCommitted += ServerComboBox_SelectionChangeCommitted;
+            ServerComboBox.SelectedIndexChanged += ComboBox_SelectedIndexChanged;
             // 
             // tableLayoutPanel2
             // 
@@ -475,55 +486,55 @@
             // 
             // EditServerPictureBox
             // 
-            EditServerPictureBox.BackColor = SystemColors.Control;
+            EditServerPictureBox.AccessibleName = "Edit server";
             EditServerPictureBox.Cursor = Cursors.Hand;
+            EditServerPictureBox.Dock = DockStyle.Fill;
             EditServerPictureBox.Image = Properties.Resources.edit;
-            EditServerPictureBox.Location = new Point(3, 3);
+            EditServerPictureBox.Margin = new Padding(1);
             EditServerPictureBox.Name = "EditServerPictureBox";
-            EditServerPictureBox.Size = new Size(16, 16);
-            EditServerPictureBox.SizeMode = PictureBoxSizeMode.Zoom;
+            EditServerPictureBox.Size = new Size(28, 28);
             EditServerPictureBox.TabIndex = 7;
-            EditServerPictureBox.TabStop = false;
             EditServerPictureBox.Click += EditServerPictureBox_Click;
             // 
             // CopyLinkPictureBox
             // 
+            CopyLinkPictureBox.AccessibleName = "Copy share link";
             CopyLinkPictureBox.Cursor = Cursors.Hand;
+            CopyLinkPictureBox.Dock = DockStyle.Fill;
             CopyLinkPictureBox.Image = Properties.Resources.CopyLink;
-            CopyLinkPictureBox.Location = new Point(72, 3);
+            CopyLinkPictureBox.Margin = new Padding(1);
             CopyLinkPictureBox.Name = "CopyLinkPictureBox";
-            CopyLinkPictureBox.Size = new Size(18, 18);
-            CopyLinkPictureBox.SizeMode = PictureBoxSizeMode.Zoom;
-            CopyLinkPictureBox.TabIndex = 14;
-            CopyLinkPictureBox.TabStop = false;
+            CopyLinkPictureBox.Size = new Size(28, 28);
+            CopyLinkPictureBox.TabIndex = 10;
             CopyLinkPictureBox.Click += CopyLinkPictureBox_Click;
             // 
             // DeleteServerPictureBox
             // 
+            DeleteServerPictureBox.AccessibleName = "Delete server";
             DeleteServerPictureBox.Cursor = Cursors.Hand;
+            DeleteServerPictureBox.Dock = DockStyle.Fill;
             DeleteServerPictureBox.Image = Properties.Resources.delete;
-            DeleteServerPictureBox.Location = new Point(26, 3);
+            DeleteServerPictureBox.Margin = new Padding(1);
             DeleteServerPictureBox.Name = "DeleteServerPictureBox";
-            DeleteServerPictureBox.Size = new Size(16, 16);
-            DeleteServerPictureBox.SizeMode = PictureBoxSizeMode.Zoom;
+            DeleteServerPictureBox.Size = new Size(28, 28);
             DeleteServerPictureBox.TabIndex = 8;
-            DeleteServerPictureBox.TabStop = false;
             DeleteServerPictureBox.Click += DeleteServerPictureBox_Click;
             // 
             // SpeedPictureBox
             // 
+            SpeedPictureBox.AccessibleName = "Test server delay";
             SpeedPictureBox.Cursor = Cursors.Hand;
+            SpeedPictureBox.Dock = DockStyle.Fill;
             SpeedPictureBox.Image = Properties.Resources.speed;
-            SpeedPictureBox.Location = new Point(49, 3);
+            SpeedPictureBox.Margin = new Padding(1);
             SpeedPictureBox.Name = "SpeedPictureBox";
-            SpeedPictureBox.Size = new Size(16, 16);
-            SpeedPictureBox.SizeMode = PictureBoxSizeMode.Zoom;
+            SpeedPictureBox.Size = new Size(28, 28);
             SpeedPictureBox.TabIndex = 9;
-            SpeedPictureBox.TabStop = false;
             SpeedPictureBox.Click += SpeedPictureBox_Click;
             // 
             // tableLayoutPanel3
             // 
+            tableLayoutPanel3.Anchor = AnchorStyles.Left;
             tableLayoutPanel3.ColumnCount = 4;
             tableLayoutPanel3.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 25F));
             tableLayoutPanel3.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 25F));
@@ -531,35 +542,35 @@
             tableLayoutPanel3.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 25F));
             tableLayoutPanel3.Controls.Add(EditModePictureBox, 0, 0);
             tableLayoutPanel3.Controls.Add(DeleteModePictureBox, 1, 0);
-            tableLayoutPanel3.Location = new Point(606, 33);
+            tableLayoutPanel3.Margin = new Padding(4, 4, 0, 4);
             tableLayoutPanel3.Name = "tableLayoutPanel3";
             tableLayoutPanel3.RowCount = 1;
             tableLayoutPanel3.RowStyles.Add(new RowStyle(SizeType.Percent, 100F));
-            tableLayoutPanel3.Size = new Size(94, 24);
+            tableLayoutPanel3.Size = new Size(120, 30);
             tableLayoutPanel3.TabIndex = 13;
             // 
             // EditModePictureBox
             // 
+            EditModePictureBox.AccessibleName = "Edit mode";
             EditModePictureBox.Cursor = Cursors.Hand;
+            EditModePictureBox.Dock = DockStyle.Fill;
             EditModePictureBox.Image = Properties.Resources.edit;
-            EditModePictureBox.Location = new Point(3, 3);
+            EditModePictureBox.Margin = new Padding(1);
             EditModePictureBox.Name = "EditModePictureBox";
-            EditModePictureBox.Size = new Size(16, 16);
-            EditModePictureBox.SizeMode = PictureBoxSizeMode.Zoom;
+            EditModePictureBox.Size = new Size(28, 28);
             EditModePictureBox.TabIndex = 12;
-            EditModePictureBox.TabStop = false;
             EditModePictureBox.Click += EditModePictureBox_Click;
             // 
             // DeleteModePictureBox
             // 
+            DeleteModePictureBox.AccessibleName = "Delete mode";
             DeleteModePictureBox.Cursor = Cursors.Hand;
+            DeleteModePictureBox.Dock = DockStyle.Fill;
             DeleteModePictureBox.Image = Properties.Resources.delete;
-            DeleteModePictureBox.Location = new Point(26, 3);
+            DeleteModePictureBox.Margin = new Padding(1);
             DeleteModePictureBox.Name = "DeleteModePictureBox";
-            DeleteModePictureBox.Size = new Size(16, 16);
-            DeleteModePictureBox.SizeMode = PictureBoxSizeMode.Zoom;
+            DeleteModePictureBox.Size = new Size(28, 28);
             DeleteModePictureBox.TabIndex = 13;
-            DeleteModePictureBox.TabStop = false;
             DeleteModePictureBox.Click += DeleteModePictureBox_Click;
             // 
             // StatusStrip
@@ -762,13 +773,7 @@
             configLayoutPanel.ResumeLayout(false);
             configLayoutPanel.PerformLayout();
             tableLayoutPanel2.ResumeLayout(false);
-            ((System.ComponentModel.ISupportInitialize)EditServerPictureBox).EndInit();
-            ((System.ComponentModel.ISupportInitialize)CopyLinkPictureBox).EndInit();
-            ((System.ComponentModel.ISupportInitialize)DeleteServerPictureBox).EndInit();
-            ((System.ComponentModel.ISupportInitialize)SpeedPictureBox).EndInit();
             tableLayoutPanel3.ResumeLayout(false);
-            ((System.ComponentModel.ISupportInitialize)EditModePictureBox).EndInit();
-            ((System.ComponentModel.ISupportInitialize)DeleteModePictureBox).EndInit();
             StatusStrip.ResumeLayout(false);
             StatusStrip.PerformLayout();
             NotifyMenu.ResumeLayout(false);
@@ -790,19 +795,19 @@
         private System.Windows.Forms.TableLayoutPanel configLayoutPanel;
         private System.Windows.Forms.GroupBox ConfigurationGroupBox;
         private System.Windows.Forms.Button ControlButton;
-        private System.Windows.Forms.PictureBox CopyLinkPictureBox;
+        private System.Windows.Forms.Button CopyLinkPictureBox;
         private System.Windows.Forms.ToolStripMenuItem CreateProcessModeToolStripMenuItem;
-        private System.Windows.Forms.PictureBox DeleteModePictureBox;
-        private System.Windows.Forms.PictureBox DeleteServerPictureBox;
+        private System.Windows.Forms.Button DeleteModePictureBox;
+        private System.Windows.Forms.Button DeleteServerPictureBox;
         private System.Windows.Forms.ToolStripStatusLabel DownloadSpeedLabel;
-        private System.Windows.Forms.PictureBox EditModePictureBox;
-        private System.Windows.Forms.PictureBox EditServerPictureBox;
+        private System.Windows.Forms.Button EditModePictureBox;
+        private System.Windows.Forms.Button EditServerPictureBox;
         private System.Windows.Forms.ToolStripMenuItem ExitToolStripButton;
         private System.Windows.Forms.ToolStripMenuItem ForceExitToolStripMenuItem;
         private System.Windows.Forms.ToolStripMenuItem ImportServersFromClipboardToolStripMenuItem;
         private System.Windows.Forms.ToolStripMenuItem ManageSubscriptionsToolStripMenuItem;
         private System.Windows.Forms.MenuStrip MenuStrip;
-        public System.Windows.Forms.ComboBox ModeComboBox;
+        public SearchableSelector ModeComboBox;
         private System.Windows.Forms.Label ModeLabel;
         private System.Windows.Forms.ToolStripMenuItem ModeToolStripMenuItem;
         private System.Windows.Forms.ToolStripMenuItem HelpToolStripMenuItem;
@@ -816,12 +821,12 @@
         private System.Windows.Forms.TextBox ProfileNameText;
         private System.Windows.Forms.TableLayoutPanel ProfileTable;
         private System.Windows.Forms.ToolStripMenuItem CheckForUpdateToolStripMenuItem;
-        private System.Windows.Forms.ComboBox ServerComboBox;
+        private SearchableSelector ServerComboBox;
         private System.Windows.Forms.Label ServerLabel;
         private System.Windows.Forms.ToolStripMenuItem ServerToolStripMenuItem;
         private System.Windows.Forms.Button SettingsButton;
         private System.Windows.Forms.ToolStripMenuItem ShowMainFormToolStripButton;
-        private System.Windows.Forms.PictureBox SpeedPictureBox;
+        private System.Windows.Forms.Button SpeedPictureBox;
         private System.Windows.Forms.ToolStripStatusLabel StatusLabel;
         private System.Windows.Forms.StatusStrip StatusStrip;
         private System.Windows.Forms.ToolStripMenuItem SubscriptionToolStripMenuItem;
@@ -845,6 +850,8 @@
         private System.Windows.Forms.ToolStripStatusLabel HttpStatusLabel;
         private System.Windows.Forms.ToolStripMenuItem ReloadModesToolStripMenuItem;
         private ToolStripSeparator toolStripSeparator1;
+        private ToolStripMenuItem UpdateCurrentSubscriptionToolStripMenuItem;
+        private ToolStripMenuItem UpdateCurrentSubscriptionUseProxyToolStripMenuItem;
         private ToolStripMenuItem UpdateServersToolStripMenuItem_UseProxy;
         private ToolStripMenuItem V2RayCoreToolStripMenuItem;
         private ToolStripMenuItem XRayCireWebsiteToolStripMenuItem;
@@ -852,5 +859,6 @@
         private ToolStripMenuItem WinTUNWebSiteToolStripMenuItem;
         private ToolStripMenuItem pcap2socksWebsiteToolStripMenuItem;
         private ToolStripMenuItem SingboxWebsiteToolStripMenuItem;
+        private ToolStripMenuItem MihomoWebsiteToolStripMenuItem;
     }
 }
