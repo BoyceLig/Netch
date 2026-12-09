@@ -23,3 +23,5 @@ obj/
 
 # Logs
 *.log
+.zcode
+.workbuddy
