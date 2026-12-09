@@ -1,5 +1,6 @@
 ﻿using DnsClientX;
 using Microsoft.VisualStudio.Threading;
+using Netch.Models;
 using System.Collections.Concurrent;
 using System.Net;
 using System.Net.Sockets;
@@ -13,14 +14,83 @@ public static class DnsUtils
     /// <summary>
     ///     按解析服务器和地址族缓存，切换代理 DNS 后不复用旧结果。
     /// </summary>
-    private static readonly ConcurrentDictionary<(string Hostname, AddressFamily Inet, string? Dns), IPAddress> Cache = new();
+    private sealed class LookupState
+    {
+        public readonly ConcurrentDictionary<(string Hostname, AddressFamily Inet, string? Dns), (IPAddress Address, long Expires)> Cache = new();
+        public readonly ConcurrentDictionary<(string Hostname, AddressFamily Inet, string? Dns, int Timeout), AsyncLazy<IPAddress?>> InFlight = new();
+    }
+
+    private static LookupState _state = new();
+
+    public static Task<IPAddress?> LookupAsync(string hostname, AddressFamily inet = AddressFamily.Unspecified, int timeout = 3000, string? dns = null)
+    {
+        // An explicit address only applies while the global outbound DNS is enabled.
+        return LookupCoreAsync(hostname, inet, timeout, Global.Settings.OutboundDNS_Enabled ? dns ?? Global.Settings.OutboundDNS : null);
+    }
 
     /// <summary>
-    ///     不同域名并发解析，相同请求共用一次查询。
+    ///     解析节点服务器地址。<paramref name="dns"/> 是节点自带的 DNS（例如 Clash 订阅中的配置）时始终使用，
+    ///     不受全局出站 DNS 开关影响；留空时与 <see cref="LookupAsync"/> 一致。
     /// </summary>
-    private static readonly ConcurrentDictionary<(string Hostname, AddressFamily Inet, string? Dns, int Timeout), AsyncLazy<IPAddress?>> InFlight = new();
+    public static async Task<IPAddress?> LookupServerAsync(string hostname, string? dns, AddressFamily inet = AddressFamily.Unspecified, int timeout = 3000)
+    {
+        if (string.IsNullOrWhiteSpace(dns))
+            return await LookupAsync(hostname, inet, timeout);
+        foreach (var resolver in dns.Split(", ", StringSplitOptions.TrimEntries | StringSplitOptions.RemoveEmptyEntries))
+            if (await LookupCoreAsync(hostname, inet, timeout, resolver) is { } address)
+                return address;
+        return null;
+    }
 
-    public static async Task<IPAddress?> LookupAsync(string hostname, AddressFamily inet = AddressFamily.Unspecified, int timeout = 3000, string? dns = null)
+    internal static async Task<IPAddress?[]> LookupServerFamiliesAsync(string hostname, string? dns,
+        bool includeIpv6 = true, CancellationToken cancellationToken = default)
+    {
+        string?[] resolvers = string.IsNullOrWhiteSpace(dns) ? [null]
+            : dns.Split(", ", StringSplitOptions.TrimEntries | StringSplitOptions.RemoveEmptyEntries);
+        foreach (var resolver in resolvers)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            var addresses = await Task.WhenAll(
+                LookupServerAsync(hostname, resolver, AddressFamily.InterNetwork),
+                includeIpv6 ? LookupServerAsync(hostname, resolver, AddressFamily.InterNetworkV6)
+                    : Task.FromResult<IPAddress?>(null)).WaitAsync(cancellationToken);
+            if (addresses[0] != null || addresses[1] != null)
+                return addresses;
+        }
+        return [null, null];
+    }
+
+    /// <summary>
+    ///     用节点自带的 DNS 解析节点地址，并把结果交给核心连接；解析失败时报告错误，不回退到系统 DNS。
+    /// </summary>
+    public static async Task<string> ResolveNodeAddressAsync(string address, string dns)
+    {
+        if (IPAddress.TryParse(address, out _))
+            return address;
+        if (await LookupServerAsync(address, dns) is { } resolved)
+            return resolved.ToString();
+        throw new MessageException(i18N.Translate("The node address could not be resolved by the DNS provided with the node."));
+    }
+
+    /// <summary>
+    ///     节点自带 DNS 可用的形式：IP 或域名（UDP），以及 udp://、tcp://、tls://、https:// 地址。
+    /// </summary>
+    public static bool IsSupportedNodeDns(string? dns)
+    {
+        if (string.IsNullOrWhiteSpace(dns))
+            return false;
+        try
+        {
+            return NormalizeDnsUri(dns) is { } uri && uri.UserInfo.IsNullOrEmpty() &&
+                   uri.Scheme.ToLowerInvariant() is "udp" or "tcp" or "tls" or "https";
+        }
+        catch (Exception e) when (e is ArgumentException or FormatException)
+        {
+            return false;
+        }
+    }
+
+    private static async Task<IPAddress?> LookupCoreAsync(string hostname, AddressFamily inet, int timeout, string? dnsAddress)
     {
         if (IPAddress.TryParse(hostname, out var ip))
             return inet == AddressFamily.Unspecified || ip.AddressFamily == inet ? ip : null;
@@ -30,25 +100,28 @@ public static class DnsUtils
             if (inet is not (AddressFamily.Unspecified or AddressFamily.InterNetwork or AddressFamily.InterNetworkV6))
                 throw new ArgumentOutOfRangeException(nameof(inet));
 
-            var dnsUri = Global.Settings.OutboundDNS_Enabled
-                ? NormalizeDnsUri(dns ?? Global.Settings.OutboundDNS)
-                : null;
+            var dnsUri = NormalizeDnsUri(dnsAddress);
             var name = hostname.Trim().ToLowerInvariant();
             var resolver = dnsUri?.ToString();
-            if (Cache.TryGetValue((name, inet, resolver), out var cached))
-                return cached;
+            var state = Volatile.Read(ref _state);
+            var cacheKey = (name, inet, resolver);
+            if (state.Cache.TryGetValue(cacheKey, out var cached))
+            {
+                if (cached.Expires > Environment.TickCount64)
+                    return cached.Address;
+                state.Cache.TryRemove(new(cacheKey, cached));
+            }
 
             var key = (Hostname: name, Inet: inet, Dns: resolver, Timeout: timeout);
-            var lookup = InFlight.GetOrAdd(key,
-                k => new AsyncLazy<IPAddress?>(() => LookupNoCacheAsync(k.Hostname, k.Inet, k.Timeout, dnsUri), null));
+            var lookup = state.InFlight.GetOrAdd(key,
+                k => new AsyncLazy<IPAddress?>(() => LookupNoCacheAsync(state, k.Hostname, k.Inet, k.Timeout, dnsUri), null));
             try
             {
                 return await lookup.GetValueAsync();
             }
             finally
             {
-                ((ICollection<KeyValuePair<(string, AddressFamily, string?, int), AsyncLazy<IPAddress?>>>)InFlight)
-                    .Remove(new(key, lookup));
+                state.InFlight.TryRemove(new(key, lookup));
             }
         }
         catch (Exception e)
@@ -58,19 +131,34 @@ public static class DnsUtils
         }
     }
 
-    private static async Task<IPAddress?> LookupNoCacheAsync(string hostname, AddressFamily inet, int timeout, Uri? dnsUri)
+    private static async Task<IPAddress?> LookupNoCacheAsync(LookupState state, string hostname, AddressFamily inet, int timeout, Uri? dnsUri)
     {
-        IPAddress[] addresses;
+        (IPAddress Address, long Ttl)[] addresses;
         if (dnsUri == null)
         {
-            using var cts = new CancellationTokenSource(Math.Max(timeout, SystemResolverTimeout));
-            addresses = inet == AddressFamily.Unspecified
-                ? await Dns.GetHostAddressesAsync(hostname, cts.Token)
-                : await Dns.GetHostAddressesAsync(hostname, inet, cts.Token);
+            var resolverTimeout = Math.Max(timeout, SystemResolverTimeout);
+            using var cts = new CancellationTokenSource(resolverTimeout);
+            try
+            {
+                var resolved = inet == AddressFamily.Unspecified
+                    ? await Dns.GetHostAddressesAsync(hostname, cts.Token)
+                    : await Dns.GetHostAddressesAsync(hostname, inet, cts.Token);
+                addresses = resolved.Select(address => (address, 30L)).ToArray();
+            }
+            catch (Exception e) when (e is SocketException || (e is OperationCanceledException && cts.IsCancellationRequested))
+            {
+                // Missing records, offline networks and timeouts are ordinary lookup
+                // failures: log once per query, not a stack trace for every caller.
+                var reason = e is SocketException socket
+                    ? $"{socket.SocketErrorCode} ({socket.NativeErrorCode}): {socket.Message}"
+                    : $"timed out after {resolverTimeout} ms";
+                Log.Verbose("Lookup hostname {Hostname} failed: {Reason}", hostname, reason);
+                addresses = [];
+            }
         }
         else
         {
-            async Task<IPAddress[]> QueryAsync(DnsRecordType type)
+            async Task<(IPAddress Address, long Ttl)[]> QueryAsync(DnsRecordType type)
             {
                 try
                 {
@@ -83,15 +171,17 @@ public static class DnsUtils
                     };
                     client.EndpointConfiguration.Port = dnsUri.Port;
                     var response = await client.Resolve(hostname, type);
-                    return response?.Answers?
+                    var answers = response?.Answers;
+                    var ttl = answers?.Select(answer => (long)answer.TTL).DefaultIfEmpty(0).Min() ?? 0;
+                    return answers?
                         .Where(a => IPAddress.TryParse(a.Data?.ToString(), out _))
-                        .Select(a => IPAddress.Parse(a.Data.ToString()))
-                        .ToArray() ?? Array.Empty<IPAddress>();
+                        .Select(a => (IPAddress.Parse(a.Data.ToString()), ttl))
+                        .ToArray() ?? [];
                 }
                 catch (Exception e)
                 {
                     Log.Verbose(e, "Lookup hostname {Hostname} type {Type} failed", hostname, type);
-                    return Array.Empty<IPAddress>();
+                    return [];
                 }
             }
 
@@ -107,18 +197,40 @@ public static class DnsUtils
         }
 
         var resolver = dnsUri?.ToString();
-        foreach (var address in addresses)
-            Cache.TryAdd((hostname, address.AddressFamily, resolver), address);
+        var now = Environment.TickCount64;
+        foreach (var family in addresses.Where(item => item.Ttl > 0).GroupBy(item => item.Address.AddressFamily))
+        {
+            var first = family.First();
+            state.Cache[(hostname, family.Key, resolver)] = (first.Address, now + first.Ttl * 1000);
+        }
 
-        var result = addresses.FirstOrDefault(address => inet == AddressFamily.Unspecified || address.AddressFamily == inet);
-        if (result != null)
-            Cache[(hostname, inet, resolver)] = result;
-        return result;
+        var result = addresses.FirstOrDefault(item => inet == AddressFamily.Unspecified || item.Address.AddressFamily == inet);
+        if (result.Address != null && result.Ttl > 0)
+            state.Cache[(hostname, inet, resolver)] = (result.Address, now + result.Ttl * 1000);
+        return result.Address;
     }
 
     public static void ClearCache()
     {
-        Cache.Clear();
+        Interlocked.Exchange(ref _state, new LookupState());
+    }
+
+    internal static bool InvalidateAddress(string hostname, IPAddress address, string? dns)
+    {
+        var configured = dns ?? (Global.Settings.OutboundDNS_Enabled ? Global.Settings.OutboundDNS : null);
+        var resolvers = configured?.Split(", ", StringSplitOptions.TrimEntries | StringSplitOptions.RemoveEmptyEntries)
+            .Where(IsSupportedNodeDns).Select(value => NormalizeDnsUri(value)?.ToString()).ToArray() ?? [null];
+        var name = hostname.Trim().ToLowerInvariant();
+        var cache = Volatile.Read(ref _state).Cache;
+        var removed = false;
+        foreach (var resolver in resolvers)
+        foreach (var family in new[] { AddressFamily.Unspecified, address.AddressFamily })
+        {
+            var key = (name, family, resolver);
+            if (cache.TryGetValue(key, out var cached) && cached.Address.Equals(address))
+                removed |= cache.TryRemove(new(key, cached));
+        }
+        return removed;
     }
 
     public static string AppendPort(string host, ushort port = 53)

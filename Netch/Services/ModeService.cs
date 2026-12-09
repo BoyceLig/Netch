@@ -63,9 +63,9 @@ public class ModeService
 
     private static void SortCollection()
     {
-        // TODO better sort need to discuss
-        // TODO replace Mode Collection type
-        Global.Modes.Sort((a, b) => string.Compare(a.i18NRemark, b.i18NRemark, StringComparison.Ordinal));
+        var orderedModes = Global.Modes.OrderBy(mode => mode.i18NRemark, StringComparer.OrdinalIgnoreCase).ToArray();
+        Global.Modes.Clear();
+        Global.Modes.AddRange(orderedModes);
     }
 
     public void Add(Mode mode)
@@ -90,8 +90,8 @@ public class ModeService
         if (mode.FullName == null)
             throw new ArgumentException(nameof(mode.FullName));
 
-        Global.MainForm.ModeComboBox.Items.Remove(mode);
         Global.Modes.Remove(mode);
+        Global.MainForm.LoadModes();
 
         if (File.Exists(mode.FullName))
             File.Delete(mode.FullName);

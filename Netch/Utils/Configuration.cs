@@ -141,6 +141,7 @@ public static class Configuration
 
     private static void CheckSetting(Setting settings)
     {
+        ClashNodeConverter.MigrateSubscriptionNodes(settings.Server);
         settings.Profiles.RemoveAll(p => p.ServerRemark == string.Empty || p.ModeRemark == string.Empty);
 
         if (settings.Profiles.Any(p => settings.Profiles.Any(p1 => p1 != p && p1.Index == p.Index)))

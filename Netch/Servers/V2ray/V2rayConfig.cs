@@ -520,6 +520,8 @@ public class AccountsItem4Ray
 public class Sockopt4Ray
 {
     public string? dialerProxy { get; set; }
+    public int? tcpKeepAliveIdle { get; set; }
+    public int? tcpKeepAliveInterval { get; set; }
 }
 
 public class FragmentItem4Ray

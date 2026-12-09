@@ -36,12 +36,15 @@ public static class MainController
 
         server = (Server)server.Clone();
         var core = CoreCapabilities.Resolve(server);
+        // Keep preflight, bootstrap and startup on the same core if settings change while awaiting.
+        server.Core = core;
         CoreCapabilities.Validate(server, core);
         await CoreRuntime.VerifyAsync(core, server);
         var remoteHosts = CoreConnectionTargets.GetHosts(server);
+        var remoteDns = server.EffectiveDns;
         // Populate bootstrap caches before a TUN changes routes. An unavailable
         // backup peer must not prevent the core from trying its other remotes.
-        await Task.WhenAll(remoteHosts.Select(host => DnsUtils.LookupAsync(host)));
+        await Task.WhenAll(remoteHosts.Select(host => DnsUtils.LookupServerAsync(host, remoteDns)));
 
         // TODO Disable NAT Type Test setting
         // cache STUN Server ip to prevent "Wrong STUN Server"
@@ -90,6 +93,7 @@ public static class MainController
             }
             Socks5Server = await ServerController.StartAsync(server);
             Socks5Server.RemoteHosts = remoteHosts;
+            Socks5Server.RemoteDns = remoteDns;
 
             StatusPortInfoText.Socks5Port = (ushort)Socks5Server.Port;
             StatusPortInfoText.UpdateShareLan(core == ECoreType.Mihomo);

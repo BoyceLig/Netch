@@ -69,12 +69,11 @@ public class TUNController : IModeController
             remoteHosts = [legacyHost];
         }
 
+        var remoteDns = server.RemoteDns;
         var resolvedRemoteHosts = await Task.WhenAll(remoteHosts.Select(async hostname =>
         {
-            var ipv4Task = DnsUtils.LookupAsync(hostname, AddressFamily.InterNetwork);
-            var ipv6Task = DnsUtils.LookupAsync(hostname, AddressFamily.InterNetworkV6);
-            await Task.WhenAll(ipv4Task, ipv6Task);
-            return (Hostname: hostname, IPv4: await ipv4Task, IPv6: await ipv6Task);
+            var addresses = await DnsUtils.LookupServerFamiliesAsync(hostname, remoteDns);
+            return (Hostname: hostname, IPv4: addresses[0], IPv6: addresses[1]);
         }));
         var unresolvedHosts = resolvedRemoteHosts
             .Where(result => result.IPv4 == null && result.IPv6 == null)
@@ -324,9 +323,9 @@ public class TUNController : IModeController
         {
             EnsureHostRoute(_outbound, _outbound6, Global.Settings.AioDNS.ChinaDNS);
             EnsureHostRoute(_tun, _ipv6Configured ? _tun6 : null, Global.Settings.AioDNS.OtherDNS);
-            tunNetworkInterface.SetDns("127.0.0.1");
             _dnsInitialized = true;
             await _aioDnsController.StartAsync();
+            tunNetworkInterface.SetDns("127.0.0.1");
             Log.Information("TUN DNS is routed to local AioDNS at 127.0.0.1:{Port}", Global.Settings.AioDNS.ListenPort);
         }
 

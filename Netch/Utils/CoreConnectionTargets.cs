@@ -55,6 +55,31 @@ public static class CoreConnectionTargets
             return targets;
         }
 
+        if (core == ECoreType.Mihomo)
+        {
+            if (server is MihomoServer mihomo)
+            {
+                var proxy = MihomoConfigUtils.BuildProxy(mihomo);
+                var type = MihomoProxySupport.GetString(proxy, "type");
+                int? proxyDefaultPort = type == "openvpn" ? 1194 : null;
+                var proxyPort = MihomoProxySupport.GetPort(proxy) ??
+                    GetFirstRangePort(MihomoProxySupport.GetString(proxy, "port-range")) ??
+                    GetFirstRangePort(MihomoProxySupport.GetString(proxy, "ports")) ?? proxyDefaultPort;
+                Add(MihomoProxySupport.GetString(proxy, "server"), proxyPort);
+                AddEndpointServers(proxy["peers"], "server", "port", null);
+                AddEndpointServers(proxy["servers"], "server", "port", proxyDefaultPort);
+                AddEndpointServers(proxy["endpoints"], "server", "port", proxyDefaultPort);
+                AddList(proxy["endpoint"]);
+                AddList(proxy["remote"]);
+                return targets;
+            }
+            int? defaultPort = server.ConfigType == EConfigType.OpenVPN ? 1194 : null;
+            if (server.ConfigType == EConfigType.Hysteria2 && !string.IsNullOrWhiteSpace(server.ProtoExtra?.Ports))
+                defaultPort = GetFirstRangePort(server.ProtoExtra.Ports) ?? defaultPort;
+            Add(server.Address, ValidPort(server.Port) ?? defaultPort);
+            return targets;
+        }
+
         if (core == ECoreType.Singbox && server.ConfigType == EConfigType.Hysteria2)
         {
             var overrides = SingboxConfigUtils.GetHysteria2Overrides(server, options);
@@ -141,6 +166,19 @@ public static class CoreConnectionTargets
     }
 
     private static int? ValidPort(int port) => port is >= 1 and <= 65535 ? port : null;
+
+    private static int? GetFirstRangePort(string? value)
+    {
+        if (string.IsNullOrWhiteSpace(value))
+            return null;
+        var first = value.Split([',', ';'], StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries).FirstOrDefault();
+        if (string.IsNullOrWhiteSpace(first))
+            return null;
+        var separator = first.IndexOfAny(['-', ':']);
+        if (separator >= 0)
+            first = first[..separator].Trim();
+        return int.TryParse(first, out var port) ? ValidPort(port) : null;
+    }
 
     private static int? EndpointDefaultPort(Server server)
     {

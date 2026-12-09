@@ -21,7 +21,8 @@ public static class V2rayConfigUtils
             loglevel = Constants.LogLevels[2]
         };
 
-        if (!Utils.Utils.IsIp(server.Address) && 
+        // 节点自带 DNS 时由 Netch 解析出地址交给核心，不再依赖 Xray 的 DNS 模块
+        if (server.EffectiveDns == null && !Utils.Utils.IsIp(server.Address) && 
             Global.Settings.OutboundDNS_Enabled && 
             Global.Settings.OutboundDNS_UseDomainName && 
             !Global.Settings.OutboundDNS.ToLowerInvariant().StartsWith("tls://"))
@@ -43,6 +44,8 @@ public static class V2rayConfigUtils
 
         }
 
+        ApplyImportedDns(ref v2rayConfig, server);
+
         v2rayConfig.inbounds = [GenerateInbound()];
 
         v2rayConfig.outbounds = [await GenerateOutbound(server)];
@@ -50,6 +53,54 @@ public static class V2rayConfigUtils
 
         var config = JsonSerializer.SerializeToNode(v2rayConfig, Global.NewCustomJsonSerializerOptions())!.AsObject();
         return XrayAdvancedConfig.ApplyAndValidate(server, config);
+    }
+
+    /// <summary>
+    ///     把核心无关的 <see cref="EffectiveDnsProfile"/> 转成 Xray 的 dns 段。
+    ///     仅在已生成的 dns 段基础上补充；不改变节点地址解析（仍由 Netch 预解析写入 outbound）。
+    ///     DNS 来源为节点订阅快照或设置里的全局 DNS；hosts 只在节点提供时写入，否则走系统 hosts。
+    /// </summary>
+    private static void ApplyImportedDns(ref V2rayConfig config, Server server)
+    {
+        var profile = EffectiveDnsProfile.Resolve(server);
+        if (profile.IsEmpty)
+            return;
+
+        var dns = config.dns as Dns4Ray ?? new Dns4Ray();
+
+        var converted = new List<object>();
+        foreach (var address in profile.Nameservers)
+            if (ClashDnsAddress.TryXray(address, out var value))
+                converted.Add(new DnsServer4Ray { address = value });
+        // nameserver-policy：用 domains 匹配，让指定域名走对应 DNS。
+        foreach (var (pattern, addresses) in profile.Policy)
+        foreach (var address in addresses)
+            if (ClashDnsAddress.TryXray(address, out var value))
+            {
+                var domain = pattern.StartsWith("+.", StringComparison.Ordinal) ? "domain:" + pattern[2..]
+                    : pattern.StartsWith("*.", StringComparison.Ordinal) ? @"regexp:^[^.]+\." + System.Text.RegularExpressions.Regex.Escape(pattern[2..]) + "$"
+                    : pattern.StartsWith('.') ? "regexp:\\." + System.Text.RegularExpressions.Regex.Escape(pattern[1..]) + "$"
+                    : "full:" + pattern;
+                converted.Add(new DnsServer4Ray { address = value, domains = [domain], skipFallback = true });
+            }
+
+        if (profile.Fallback.Count > 0 || profile.DirectNameservers.Count > 0)
+            Log.Warning("Xray cannot reproduce Mihomo DNS fallback-filter or direct-nameserver routing. Use Mihomo for these rules.");
+
+        if (converted.Count > 0)
+        {
+            var existing = dns.servers ?? [];
+            dns.servers = [.. existing, .. converted];
+        }
+
+        if (profile.Hosts.Count > 0)
+        {
+            var hosts = new Dictionary<string, object>(StringComparer.OrdinalIgnoreCase);
+            foreach (var (domain, addresses) in profile.Hosts)
+                hosts[domain] = addresses.Count == 1 ? addresses[0] : addresses.ToArray();
+            dns.hosts = hosts;
+        }
+        config.dns = dns;
     }
 
     private static async Task<Outbounds4Ray> GenerateOutbound(Server server)
@@ -60,8 +111,13 @@ public static class V2rayConfigUtils
         };
 
         var ipAddress = server.Address;
+        var nodeDns = server.EffectiveDns;
 
-        if (Global.Settings.OutboundDNS_Enabled)
+        if (nodeDns != null && ipAddress.IsNotEmpty())
+        {
+            ipAddress = await DnsUtils.ResolveNodeAddressAsync(ipAddress, nodeDns);
+        }
+        else if (Global.Settings.OutboundDNS_Enabled)
         {
             if (!Global.Settings.OutboundDNS_UseDomainName ||
                 (Global.Settings.OutboundDNS_UseDomainName && Global.Settings.OutboundDNS.ToLowerInvariant().StartsWith("tls://")))
@@ -202,6 +258,12 @@ public static class V2rayConfigUtils
         }
 
         outbound.streamSettings = GenBoundStreamSettings(server, outbound);
+        // 连接解析出的 IP 时仍以节点域名校验证书：未指定 serverName 时 Xray 不发送 SNI，并按连接地址校验证书
+        if (ipAddress != server.Address && Utils.Utils.IsIp(ipAddress) && !Utils.Utils.IsIp(server.Address) &&
+            outbound.streamSettings.tlsSettings is { serverName: null or { Length: 0 } } tls)
+        {
+            tls.serverName = server.Address;
+        }
 
         return outbound;
     }
@@ -533,6 +595,15 @@ public static class V2rayConfigUtils
                     break;
             }
         }
+
+        // TCP 保活：写入 streamSettings.sockopt；高级 Dial 选项会在 ApplyAndValidate 中覆盖这里的值。
+        var keepAlive = KeepAliveOptions.Resolve(server);
+        if (keepAlive.Enabled)
+            streamSettings.sockopt = new Sockopt4Ray
+            {
+                tcpKeepAliveIdle = keepAlive.Idle,
+                tcpKeepAliveInterval = keepAlive.Interval
+            };
 
         return streamSettings;
     }

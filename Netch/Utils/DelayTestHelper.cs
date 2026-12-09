@@ -29,7 +29,7 @@ public static class DelayTestHelper
             // An already queued timer callback may arrive after startup disabled
             // idle testing. Manual tests still work while the timer is disabled.
             if (Enabled)
-                PerformTestAsync().Forget();
+                PerformTestAsync(background: true).Forget();
         };
     }
 
@@ -44,7 +44,8 @@ public static class DelayTestHelper
     }
 
     /// <param name="waitFinish">if does not get lock, block until last release</param>
-    public static async Task PerformTestAsync(bool waitFinish = false)
+    /// <param name="background">定时测试：保留上次的延迟结果，不把每个节点闪成“测试中”</param>
+    public static async Task PerformTestAsync(bool waitFinish = false, bool background = false)
     {
         if (Lock.CurrentCount == 0)
         {
@@ -65,7 +66,7 @@ public static class DelayTestHelper
             {
                 using (await PoolLock.EnterAsync())
                 {
-                    await s.PingAsync();
+                    await s.PingAsync(background: background);
                 }
             });
 

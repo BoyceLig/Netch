@@ -29,7 +29,14 @@ public class SingboxController : Guard, IServerController
 
     protected override IEnumerable<string> FailedKeywords => new[] { "config file not readable", "failed to", "FATAL", "decode config" };
 
-    protected override string? FilterLogLine(string line) => _suppressEndpointOutput ? null : base.FilterLogLine(line);
+    protected override string? FilterLogLine(string line)
+    {
+        if (_suppressEndpointOutput)
+            return null;
+        if (line.Contains("INFO[", StringComparison.Ordinal))
+            return line.Contains("sing-box started", StringComparison.Ordinal) ? "sing-box started." : null;
+        return base.FilterLogLine(line);
+    }
 
     public override string Name => "Sing-Box";
 

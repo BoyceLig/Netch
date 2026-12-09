@@ -1,4 +1,5 @@
 ﻿using System.Text.Json;
+using Netch.Enums;
 
 namespace Netch.Models;
 
@@ -8,12 +9,53 @@ namespace Netch.Models;
 public class Setting
 {
     /// <summary>
-    /// Outbound解析用的DNS服务器地址
+    ///     节点地址预解析使用的 DNS 服务器地址，取 <see cref="OutboundDNSs"/> 的首条（保留字段，随列表同步）。
     /// </summary>
     public string OutboundDNS { get; set; } = "223.5.5.5";
-    public List<string> OutboundDNSs { get; set; } = ["223.5.5.5"];
+    /// <summary>
+    ///     DNS 覆写服务器（主 DNS）：DNS 覆写开启时用于解析上网域名；
+    ///     覆写关闭且订阅没有 DNS 时作为兜底。首条同时作为节点地址预解析的服务器。
+    /// </summary>
+    public List<string> OutboundDNSs { get; set; } = ["223.5.5.5", "119.29.29.29"];
+    /// <summary>
+    ///     是否让 <see cref="OutboundDNSs"/> 参与节点服务器地址的解析：
+    ///     true 时核心收到域名（由核心用 DNS 服务器解析）或由 Netch 预解析成 IP（见 <see cref="OutboundDNS_UseDomainName"/>）；
+    ///     false 时节点地址原样交给核心，按核心默认方式处理。
+    /// </summary>
     public bool OutboundDNS_Enabled { get; set; } = false;
+    /// <summary>true 时核心收到域名，false 时 Netch 先把节点地址解析成 IP。</summary>
     public bool OutboundDNS_UseDomainName { get; set; } = true;
+
+    /// <summary>
+    ///     DNS 覆写主开关。
+    ///     开启：无论订阅是否自带 DNS，一律使用 <see cref="OutboundDNSs"/> 解析上网域名（对 Xray / sing-box / Mihomo 生效）。
+    ///     关闭：优先使用订阅自带的 DNS；订阅没有 DNS 的节点仍使用 <see cref="OutboundDNSs"/>。
+    /// </summary>
+    public bool DnsOverride { get; set; } = false;
+
+    /// <summary>
+    ///     引导 DNS（default-nameserver）：用于解析 <see cref="OutboundDNSs"/> 中 DoH / DoT 服务器自身的域名。
+    /// </summary>
+    public List<string> DnsBootstrapServers { get; set; } = ["223.5.5.5", "119.29.29.29"];
+
+    /// <summary>
+    ///     全局 TCP 保活开关。开启后向代理核心写入 keep-alive 参数，避免长时间空闲连接被
+    ///     NAT / 防火墙回收后重新握手。默认关闭，保持既有连接行为不变。
+    /// </summary>
+    public bool TcpKeepAliveEnabled { get; set; } = false;
+
+    /// <summary>
+    ///     TCP 空闲多久后开始保活探测（秒），对应 Clash keep-alive-idle / sing-box tcp_keep_alive
+    /// </summary>
+    public int TcpKeepAliveIdle { get; set; } = 15;
+
+    /// <summary>
+    ///     TCP 保活探测间隔（秒），对应 Clash keep-alive-interval / sing-box tcp_keep_alive_interval
+    /// </summary>
+    public int TcpKeepAliveInterval { get; set; } = 15;
+
+    public string MihomoLogLevel { get; set; } = "info";
+    public bool MihomoIpv6 { get; set; } = true;
 
     public RedirectorConfig Redirector { get; set; } = new();
 
@@ -139,6 +181,8 @@ public class Setting
     /// </summary>
     public List<Subscription> Subscription { get; set; } = new();
 
+    public List<string> SubscriptionUserAgentHistory { get; set; } = new();
+
     /// <summary>
     ///     TUNTAP 适配器配置
     /// </summary>
@@ -148,6 +192,11 @@ public class Setting
     ///     是否打开软件时更新订阅
     /// </summary>
     public bool UpdateServersWhenOpened { get; set; } = false;
+
+    /// <summary>
+    ///     节点自动选择时优先使用的核心
+    /// </summary>
+    public ECoreType DefaultCore { get; set; } = ECoreType.Auto;
 
     public V2rayConfig V2RayConfig { get; set; } = new();
     public SingboxConfig SingboxConfig { get; set; } = new();
@@ -182,6 +231,16 @@ public class Setting
             ?? throw new MessageException("无法创建设置编辑副本。");
     }
 
+    /// <summary>Isolated editable preferences without copying live node, subscription, or profile snapshots.</summary>
+    public Setting CreatePreferencesDraft()
+    {
+        var preferences = ShallowCopy();
+        preferences.Server = new List<Server>();
+        preferences.Subscription = new List<Subscription>();
+        preferences.Profiles = new List<Profile>();
+        return preferences.DeepCopy();
+    }
+
     public Setting ShallowCopy()
     {
         return (Setting)MemberwiseClone();
@@ -194,7 +253,7 @@ public class Setting
         // Keep the live objects instead of publishing the dialog's old snapshot.
         foreach (var property in typeof(Setting).GetProperties())
         {
-            if (!property.CanRead || !property.CanWrite || property.Name is nameof(Server) or nameof(Subscription)
+            if (!property.CanRead || !property.CanWrite || property.Name is nameof(Server) or nameof(Subscription) or nameof(SubscriptionUserAgentHistory)
                 or nameof(Profiles) or nameof(ServerComboBoxSelectedIndex) or nameof(ModeComboBoxSelectedIndex))
                 continue;
             property.SetValue(result, property.GetValue(preferences));

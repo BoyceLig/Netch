@@ -1,4 +1,5 @@
 using System.Globalization;
+using System.Net;
 using System.Text.Json.Nodes;
 using System.Text.RegularExpressions;
 using Netch.Enums;
@@ -25,22 +26,25 @@ public static class SingboxConfigUtils
         var realm = GetHysteria2Realm(hysteriaOverrides);
         var root = new JsonObject
         {
-            ["log"] = new JsonObject { ["level"] = Constants.LogLevels[2] },
+            // Guard waits for sing-box's "started" message, which is emitted at info level.
+            ["log"] = new JsonObject { ["level"] = isEndpoint ? "warning" : "info" },
             ["inbounds"] = new JsonArray(GenerateInbound()),
             ["outbounds"] = new JsonArray(),
             ["route"] = new JsonObject()
         };
 
+        var nodeDns = server.EffectiveDns;
         if (isEndpoint)
         {
-            var endpoint = BuildEndpoint(server, options);
+            var endpoint = BuildEndpoint(await ResolvedEndpointNodeAsync(server, nodeDns), options);
             SingboxAdvancedConfig.ValidateEndpoint(endpoint, server.ConfigType);
             root["endpoints"] = new JsonArray(endpoint);
         }
         else
         {
             AddDns(root, realm == null ? Text(hysteriaOverrides ?? new JsonObject(), "server").NullIfEmpty() ?? server.Address : CoreConnectionTargets.GetHost(Text(realm, "server_url")));
-            root["outbounds"] = new JsonArray(await GenerateOutboundAsync(server, options, root, hysteriaOverrides, realm != null));
+            ApplyImportedDns(root, server);
+            root["outbounds"] = new JsonArray(await GenerateOutboundAsync(server, options, root, hysteriaOverrides, realm != null, nodeDns));
         }
 
         SingboxAdvancedConfig.ApplyRoot(root, options, server.ConfigType is EConfigType.OpenVPN or EConfigType.OpenConnect);
@@ -64,7 +68,6 @@ public static class SingboxConfigUtils
             return;
         if (!Global.Settings.OutboundDNS_Enabled)
             return;
-
         var resolver = Global.Settings.OutboundDNS_UseDomainName
             ? ParseDnsAddress(Global.Settings.OutboundDNS)
             : new JsonObject { ["type"] = "local" };
@@ -85,15 +88,182 @@ public static class SingboxConfigUtils
         // ECH query resolvers are merged into the generated DNS server list.
     }
 
+    /// <summary>
+    ///     把核心无关的 <see cref="EffectiveDnsProfile"/> 转换成 sing-box dns 段。
+    ///     DNS 来源为节点订阅快照或设置里的全局 DNS；hosts 只在节点提供时用 predefined 规则表达，
+    ///     位于 fake-ip / local 等规则之前，节点没有时走系统 hosts。
+    /// </summary>
+    private static void ApplyImportedDns(JsonObject root, Server server)
+    {
+        var profile = EffectiveDnsProfile.Resolve(server);
+        if (profile.IsEmpty)
+            return;
+
+        var dns = root["dns"] as JsonObject ?? new JsonObject();
+        var servers = dns["servers"] as JsonArray ?? new JsonArray();
+
+        // bootstrap：优先用 default-nameserver / 全局 DNS 里的 IP；都没有时用 local（走系统解析）。
+        string? bootstrapTag = null;
+        var bootstrapAddress = profile.DefaultNameservers.Concat(profile.Nameservers)
+            .Concat(Global.Settings.OutboundDNSs)
+            .Select(ClashDnsAddress.Normalize)
+            .FirstOrDefault(address => address != null && Utils.Utils.IsIp(address));
+        bootstrapTag = "DnsBootstrap";
+        servers.Add(bootstrapAddress != null
+            ? new JsonObject { ["type"] = "udp", ["server"] = bootstrapAddress, ["tag"] = bootstrapTag }
+            : new JsonObject { ["type"] = "local", ["tag"] = bootstrapTag });
+
+        string? AddServers(IEnumerable<string> addresses, string? firstTag = null)
+        {
+            var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            foreach (var raw in addresses)
+            {
+                if (!ClashDnsAddress.TrySingbox(raw, out var type, out var address))
+                    continue;
+                // sing-box 1.14 的 DNS server 统一用 server 字段（server_url 仅用于 Hysteria2 realm）。
+                var item = new JsonObject { ["type"] = type, ["server"] = address };
+                if (type is "https" or "h3")
+                {
+                    var (host, _, port, path) = Utils.Utils.ParseUrl(address);
+                    if (host.IsNotEmpty())
+                    {
+                        item["server"] = host;
+                        if (port != 0)
+                            item["server_port"] = port;
+                        if (path.IsNotEmpty() && path != "/")
+                            item["path"] = path;
+                    }
+                }
+                else if (address.StartsWith("[") && TrySplitBracketedIpv6(address, out var ipv6, out var port6))
+                {
+                    item["server"] = ipv6;
+                    if (port6 != 0)
+                        item["server_port"] = port6;
+                }
+                else if (!IPAddress.TryParse(address, out _))
+                {
+                    // tls:// / tcp:// / 裸地址的 host:port 拆成 server + server_port。
+                    var separator = address.LastIndexOf(':');
+                    if (separator > 0 && int.TryParse(address[(separator + 1)..], out var port) &&
+                        !address.Contains(']'))
+                    {
+                        item["server"] = address[..separator];
+                        item["server_port"] = port;
+                    }
+                }
+                // 域名型 DNS server 需要 domain_resolver 指定由谁解析其自身域名。
+                if (!Utils.Utils.IsIp(Text(item, "server")))
+                    item["domain_resolver"] = bootstrapTag;
+                // 主列表 / fallback / 引导 DNS 重叠时只保留一份解析器。
+                if (!seen.Add($"{type}|{Text(item, "server")}|{Text(item, "server_port")}|{Text(item, "path")}"))
+                    continue;
+                if (firstTag != null && !servers.OfType<JsonObject>().Any(existing => Text(existing, "tag") == firstTag))
+                    item["tag"] = firstTag;
+                servers.Add(item);
+            }
+            return firstTag != null && servers.OfType<JsonObject>().Any(item => Text(item, "tag") == firstTag) ? firstTag : null;
+        }
+
+        if (AddServers(profile.Nameservers, "ImportedServer") is { } primaryTag)
+            dns["final"] = primaryTag;
+        var rules = dns["rules"] as JsonArray ?? new JsonArray();
+        var policyIndex = 0;
+        foreach (var (pattern, addresses) in profile.Policy.OrderBy(pair => pair.Key.StartsWith("+.", StringComparison.Ordinal) ||
+                     pair.Key.StartsWith("*.", StringComparison.Ordinal) || pair.Key.StartsWith('.'))
+                     .ThenByDescending(pair => pair.Key.Length))
+        {
+            // A sing-box DNS rule selects one server. Keep policy servers scoped to their rule.
+            var tag = AddServers(addresses.Take(1), "ImportedPolicy" + ++policyIndex);
+            if (tag == null)
+                continue;
+            var rule = new JsonObject { ["action"] = "route", ["server"] = tag };
+            if (pattern.StartsWith("+.", StringComparison.Ordinal))
+                rule["domain_suffix"] = pattern[2..];
+            else if (pattern.StartsWith("*.", StringComparison.Ordinal))
+                rule["domain_regex"] = @"^[^.]+\." + Regex.Escape(pattern[2..]) + "$";
+            else if (pattern.StartsWith('.'))
+                rule["domain_regex"] = @"\." + Regex.Escape(pattern[1..]) + "$";
+            else
+                rule["domain"] = pattern;
+            rules.Add(rule);
+        }
+        if (profile.Fallback.Count > 0 || profile.DirectNameservers.Count > 0 || profile.Policy.Values.Any(list => list.Count > 1))
+            Log.Warning("sing-box cannot reproduce Mihomo DNS fallback-filter, direct-nameserver or multi-server policy selection. Use Mihomo for these rules.");
+        dns["servers"] = servers;
+
+        if (profile.Hosts.Count > 0)
+        {
+            foreach (var (domain, addresses) in profile.Hosts)
+            {
+                var answers = HostAnswers(domain, addresses);
+                if (answers.Count == 0)
+                    continue;
+                rules.Insert(0, new JsonObject
+                {
+                    ["domain"] = new JsonArray(JsonValue.Create(domain)),
+                    ["action"] = "predefined",
+                    ["answer"] = new JsonArray(answers.Select(answer => (JsonNode?)JsonValue.Create(answer)).ToArray())
+                });
+            }
+        }
+        if (rules.Count > 0)
+            dns["rules"] = rules;
+
+        root["dns"] = dns;
+        // 让默认域名解析使用导入的 DNS 服务器。已有 OutboundServer 时沿用其 tag；否则挑第一台
+        // 无 tag 的服务器打上 ImportedServer（不能覆盖 bootstrap 等已有 tag，避免引用悬空）。
+        if (root["route"] is JsonObject route && !route.ContainsKey("default_domain_resolver") && servers.Count > 0)
+        {
+            if (servers.OfType<JsonObject>().Any(item => Text(item, "tag") == "OutboundServer"))
+                route["default_domain_resolver"] = "OutboundServer";
+            else if (servers.OfType<JsonObject>().Any(item => Text(item, "tag") == "ImportedServer"))
+                route["default_domain_resolver"] = "ImportedServer";
+        }
+    }
+
+    /// <summary>把 hosts 的 IP 列表转成 sing-box predefined 规则的 RR 字符串数组。仅接受 IP 字面量。</summary>
+    private static List<string> HostAnswers(string domain, IReadOnlyList<string> addresses)
+    {
+        var answers = new List<string>();
+        foreach (var value in addresses)
+        {
+            if (string.IsNullOrWhiteSpace(value) || !IPAddress.TryParse(value, out var ip))
+                continue;
+            var recordType = ip.AddressFamily == System.Net.Sockets.AddressFamily.InterNetworkV6 ? "AAAA" : "A";
+            answers.Add($"{domain}. 300 IN {recordType} {ip}");
+        }
+        return answers;
+    }
+
+    /// <summary>拆分 [IPv6]:port 形式的地址。</summary>
+    private static bool TrySplitBracketedIpv6(string text, out string host, out int port)
+    {
+        host = text;
+        port = 0;
+        var close = text.IndexOf(']');
+        if (close < 0)
+            return false;
+        host = text[1..close];
+        if (close + 1 < text.Length && text[close + 1] == ':' && int.TryParse(text[(close + 2)..], out port))
+            return true;
+        port = 0;
+        return true;
+    }
+
     private static async Task<JsonObject> GenerateOutboundAsync(Server node, CoreProfileOptions options, JsonObject root,
-        JsonObject? hysteriaOverrides, bool useRealm)
+        JsonObject? hysteriaOverrides, bool useRealm, string? nodeDns)
     {
         var type = ProtocolType(node.ConfigType);
         var outbound = new JsonObject { ["type"] = type, ["tag"] = ProxyTag };
         if (!useRealm)
         {
             var address = Text(hysteriaOverrides ?? new JsonObject(), "server").NullIfEmpty() ?? node.Address;
-            if (address.IsNotEmpty() && Global.Settings.OutboundDNS_Enabled &&
+            if (nodeDns != null)
+            {
+                if (address.IsNotEmpty())
+                    address = await DnsUtils.ResolveNodeAddressAsync(address, nodeDns);
+            }
+            else if (address.IsNotEmpty() && Global.Settings.OutboundDNS_Enabled &&
                 (!Global.Settings.OutboundDNS_UseDomainName || Global.Settings.OutboundDNS.StartsWith("tls://", StringComparison.OrdinalIgnoreCase)))
                 address = (await DnsUtils.LookupAsync(address)).ToString();
             outbound["server"] = address;
@@ -171,6 +341,16 @@ public static class SingboxConfigUtils
         if (hysteriaOverrides != null)
             CoreProfileOptions.MergeObject(outbound, hysteriaOverrides);
         ApplyProtocolExtra(node, outbound);
+        // TCP 保活：sing-box 的 keep-alive 属于 Dial 字段，直接写在 outbound 顶层（非 dial_options）。
+        // 高级 Dial 选项随后可覆盖这里的值。
+        var keepAlive = KeepAliveOptions.Resolve(node);
+        if (keepAlive.Enabled)
+        {
+            outbound["disable_tcp_keep_alive"] = false;
+            outbound["tcp_keep_alive"] = $"{keepAlive.Idle}s";
+            outbound["tcp_keep_alive_interval"] = $"{keepAlive.Interval}s";
+        }
+
         SingboxAdvancedConfig.ApplyOutbound(outbound, options, node.ConfigType);
         if (!useRealm && node.ConfigType == EConfigType.Hysteria2)
         {
@@ -212,6 +392,20 @@ public static class SingboxConfigUtils
         SingboxAdvancedConfig.ApplyEndpoint(endpoint, endpointOptions, node.ConfigType);
         SingboxAdvancedConfig.ProtectEndpoint(endpoint, GetEndpointTag(node.ConfigType), type);
         return endpoint;
+    }
+
+    private static async Task<Server> ResolvedEndpointNodeAsync(Server node, string? nodeDns)
+    {
+        // 只改写纯主机名地址；IP 字面量和带路径的 URL 形式（如 OpenConnect）保持不变
+        if (nodeDns == null || node.Address.IsNullOrEmpty() || Utils.Utils.IsIp(node.Address.Trim('[', ']')) ||
+            !string.Equals(CoreConnectionTargets.GetHost(node.Address), node.Address, StringComparison.OrdinalIgnoreCase))
+            return node;
+        // 端点直接连接 server / peers[].address：交给它解析后的 IP，并保留域名用于 OpenConnect 的 TLS 校验
+        var resolved = (Server)node.Clone();
+        resolved.Address = await DnsUtils.ResolveNodeAddressAsync(node.Address, nodeDns);
+        if (resolved.Sni.IsNullOrEmpty())
+            resolved.Sni = TlsServerName(node);
+        return resolved;
     }
 
     private static string GetEndpointTag(EConfigType type) => type == EConfigType.WireGuard ? WireGuardTag : EndpointTag;
@@ -537,7 +731,7 @@ public static class SingboxConfigUtils
             }
             servers.Add((JsonObject)resolver.DeepClone());
         }
-        if (dns["final"] == null)
+        if (dns["final"] == null || Text(dns, "final") == "ImportedServer")
             dns["final"] = "EchResolver";
     }
 
