@@ -35,11 +35,63 @@ Netch 是面向 Windows x64 的代理客户端，可以按进程、路由或本�
 | --- | --- | --- |
 | [Xray](https://github.com/XTLS/Xray-core) | `26.11.9` | 现有 Xray 协议、传输、TLS / REALITY 和高级参数 |
 | [sing-box](https://github.com/SagerNet/sing-box) | `1.14.7` | sing-box 协议及 WireGuard、OpenVPN、OpenConnect 等端点配置 |
-| [Mihomo](https://github.com/MetaCubeX/mihomo) | `1.19.34`，Windows `amd64-v1` | ShadowsocksR 出站，通过本地 SOCKS5 接入现有流量处理模式 |
+| [Mihomo](https://github.com/MetaCubeX/mihomo) | `1.19.34`，Windows `amd64-v1` | 常见协议及原生单节点配置，通过本地 SOCKS5 接入现有流量处理模式 |
 
-节点可使用自动核心选择，也可在编辑器中指定受支持的核心。SSR 自动使用 Mihomo；当前 Xray 和 sing-box 不支持 SSR。
+可在“设置 → 内核 → 默认核心”选择自动（按协议）、Xray、sing-box 或 Mihomo。节点的核心选项为 `Auto` 时，优先使用全局默认核心；若默认核心不支持该节点类型，则按现有协议规则自动回退。比如默认 Xray 时，SSR 使用 Mihomo、OpenVPN 使用 sing-box；默认 Mihomo 时，VLESS 使用 Mihomo，Naive 使用 sing-box。选择“自动（按协议）”保持原有选择规则。
+
+节点编辑器中明确指定的核心优先于全局默认；不支持当前协议的显式节点选择仍需在编辑器纠正。默认核心设置保存后，在下一次启动连接时生效，不会改写节点保存或分享的 `Auto` 选项。当前 Xray 和 sing-box 不支持 SSR，SSR 自动使用 Mihomo。
 
 版本、下载来源、构建标签和 SHA-256 固定在 [Other/versions.psd1](Other/versions.psd1)。Naive 需要与 sing-box 同一发行包中的 `libcronet.dll`，请保持配套文件完整。
+
+### Mihomo 节点与 Clash 订阅
+
+HTTP、SOCKS5、Shadowsocks、ShadowsocksR、VMess、VLESS、Trojan、WireGuard、Hysteria2、TUIC、AnyTLS 和 Snell 节点可在编辑器中选择 Mihomo。TLS、传输及协议选项按该核心支持的格式生成；不兼容的组合在保存或核心配置检查时报告。
+
+服务器菜单中的 `Mihomo` 入口用于编辑一个原生 proxy JSON 对象。支持 `ss`、`ssr`、`socks5`、`http`、`vmess`、`vless`、`snell`、`trojan`、`hysteria`、`hysteria2`、`wireguard`、`tuic`、`shadowquic`、`gost-relay`、`ssh`、`mieru`、`anytls`、`sudoku`、`masque`、`trusttunnel`、`openvpn`、`tailscale`、`zerotier` 和 `easytier`。连接字段及嵌套协议选项保留在节点中，并可通过 `Netch://` 分享。现有 OpenVPN 编辑器仍使用 sing-box endpoint 字段；现有 MASQUE 编辑器使用 Xray 的用户名、密码字段，与 Mihomo 的密钥认证格式不同。Mihomo OpenVPN 和 MASQUE 请使用原生单节点配置，分别提供 CA 证书及 ECDSA 密钥。Naive 和 OpenConnect 继续使用原有核心。
+
+订阅地址可直接返回 Clash / Mihomo YAML 或 JSON。更新订阅从根级 `proxies` 导入独立节点，VMess、VLESS、Trojan、SSR、AnyTLS 等使用各自的协议类型及编辑器，可选择兼容的运行核心。Mihomo 会使用保留的原协议选项，多 peer 等需要原生结构的节点仍使用 Mihomo 原生编辑器。根级规则、策略组、监听和 TUN 设置不进入运行配置；根级 `dns` 只提取解析节点域名所用的服务器（见下节）；不会抓取 `proxy-providers`。依赖其他代理节点的链式配置不能作为独立节点导入。未知类型和无效节点会跳过；零有效节点或更新失败时保留原订阅节点。原有 URI / Base64 订阅继续可用。
+
+运行时仅向本地回环开放 SOCKS5 入口，选择节点后仍使用 Netch 的流量处理模式。导入订阅不会切换为 Clash 的规则或分组模式。
+
+### 订阅 DNS 与 Clash DNS 覆写
+
+节点地址是域名时，由 Netch 在启动连接和延迟测试前解析，同一份结果用于核心连接和 TUN 模式的直连绕行路由。解析节点地址所用的 DNS 按下表决定：
+
+| 情况 | 使用的 DNS |
+| --- | --- |
+| 节点编辑器里填写了「节点 DNS」 | 节点 DNS（须为 IP / 域名 / `udp://` / `tcp://` / `tls://` / `https://` 形式） |
+| 「DNS 覆写」开启 | 设置 → 网络中“DNS 覆写”的现有选项 |
+| 覆写未开启，节点来自 Clash 订阅且订阅提供了节点域名的解析服务器 | 订阅中的 DNS |
+| 订阅没有 DNS（包括 URI / Base64 订阅和手动添加的节点），或节点地址是 IP | 同上的现有选项；未启用出站域名解析 DNS 时使用系统 DNS |
+
+「DNS 覆写」位于设置 → 网络 → DNS 覆写，是 DNS 覆写功能的主开关：
+
+- **开启**：无论订阅是否自带 DNS，上网域名一律使用下方设置的 DNS 服务器解析（替换订阅内的 DNS）。
+- **关闭**：优先使用订阅自带的 DNS；订阅没有 DNS 的节点仍使用下方设置。
+
+下方还可编辑两组服务器：**DNS 服务器**（主 DNS，覆写开启时生效、订阅没有 DNS 时兜底，首条同时用于预解析节点地址）和**引导 DNS**（`default-nameserver`，用于解析 DoH / DoT 服务器自身的域名）。设置里不配置 hosts，静态 hosts 始终来自节点订阅快照，没有时交给系统。
+
+更新 Clash 订阅时，从根级 `dns` 按下面的优先级选择适用的解析服务器列表。节点编辑器的「节点解析 DNS」用逗号显示这些地址。解析失败时按列表顺序尝试下一项，取得可用地址后停止。
+
+1. `proxy-server-nameserver-policy` 中与节点域名匹配的条目（仅当 `proxy-server-nameserver` 非空时生效）
+2. `proxy-server-nameserver`
+3. `nameserver-policy` 中与节点域名匹配的条目
+4. `nameserver`
+5. `fallback`
+
+`dns.enable` 为 `false` 时视为订阅没有 DNS。策略支持完整域名、`+.example.com`（含本身及全部子域名）、`.example.com`（全部子域名）和 `*.example.com`（仅一级子域名）四种写法；`geosite:`、`rule-set:` 无法判定，直接跳过。服务器支持 IP、域名以及 `udp://`、`tcp://`、`tls://`、`https://` 地址；`system`、`dhcp://`、`quic://` 等形式会跳过，`#` 之后的参数不使用。
+
+使用订阅 DNS 的节点不受“启用出站域名解析 DNS”和“使用域名 / 使用解析后的 IP 地址”两个选项影响。Netch 用它解析节点连接地址，再把结果交给核心；TLS 继续使用原节点域名或显式 SNI。解析失败时报告错误。目标站点的 DNS 仍按核心和流量模式的原设置处理。
+
+默认情况下这里只提取解析节点域名的服务器。Clash 的分流、`fake-ip`、`fallback-filter` 和监听设置不导入。代理条目内部的 `dns` 字段（例如 WireGuard 的 `remote-dns-resolve` + `dns`，用于解析经隧道访问的目标域名）原样保留在节点中，与节点地址的解析互不影响。
+
+### 订阅全量 DNS / hosts 导入与 TCP 保活
+
+DNS 注入核心由「DNS 覆写」开关与订阅快照共同决定（见上节），无需单独开关。公共解析层 `EffectiveDnsProfile` 与核心无关，按「节点级覆盖 > 覆写开启时的设置 DNS / 覆写关闭时的订阅快照 > 设置里的 DNS 兜底」取值，对 Xray、sing-box 和 Mihomo 及未来新增内核同样适用：Mihomo 写入根级 `dns` 与 `hosts`（强制 `redir-host`，避免与预解析的节点 IP 冲突），Xray 写入 `dns.servers` 与 `dns.hosts`，sing-box 写入 `dns.servers`（域名型解析器自动补 bootstrap）与 `dns.rules`（静态映射用 `predefined` 规则）。节点编辑器里的「节点 DNS」标签框可为一个节点单独指定 DNS 列表（优先于订阅快照与设置）。DNS 服务器地址里的 `#proxy` 等参数会被丢弃；分流规则、策略组、TUN、监听端口不导入。节点地址仍由 Netch 预先解析。静态 hosts 只在订阅快照提供时注入，节点没有时交给系统 hosts 处理。
+
+- **启用 TCP 保活**：开启后按 `keep-alive-idle`（空闲多久开始探测）与 `keep-alive-interval`（探测间隔）秒数向核心写入 TCP keep-alive，避免长时间空闲连接被 NAT / 防火墙回收后重新握手。对应 Xray 的 `streamSettings.sockopt.tcpKeepAliveIdle/Interval`、sing-box 的 `tcp_keep_alive` / `tcp_keep_alive_interval`、Mihomo 的 `keep-alive-idle` / `keep-alive-interval`。节点编辑器中可为单个节点覆盖这三个值（跟随全局 / 强制开启或关闭、自定义秒数）。
+
+设置页的出站 DNS 列表与节点编辑器里的 DNS / hosts 列表均使用标签式输入框（输入后回车添加，点 × 或退格删除）。
 
 ### ShadowsocksR（SSR）
 
@@ -60,7 +112,7 @@ Mihomo `1.19.34` 的 SSR 支持范围：
 
 不在上述清单中的历史 SSR 变体不属于本次支持范围。SSR 不使用 AEAD 或 Shadowsocks 2022 加密方法，编辑器也不会将 TLS、REALITY 或 Xray / sing-box 高级参数应用到 SSR。
 
-Mihomo 只监听本地回环 SOCKS5 TCP / UDP 端口，沿用 Netch 的模式控制器，不启用 Mihomo 自身的 TUN、DNS 服务或外部控制 API。
+Mihomo 只监听本地回环 SOCKS5 TCP / UDP 端口，沿用 Netch 的模式控制器，不启用 Mihomo 自身的 TUN、DNS 模块或外部控制 API。节点域名由 Netch 预先解析并写入 `hosts`。
 
 ### 延迟与连接状态
 
@@ -118,7 +170,7 @@ Mihomo 下载脚本默认使用 HTTP 代理 `http://127.0.0.1:7897`。根构建�
 powershell -NoProfile -ExecutionPolicy Bypass -File .\Tests\Run.ps1
 ```
 
-默认执行十套回归：`NodeEditor`、`Settings`、`Share`、`Endpoint`、`Xray`、`Singbox`、`Runtime`、`HistoricalApp`、`AioDns`、`Mihomo`。构建及运行产物使用隔离目录，开始和结束时比对源码与相关核心文件的指纹。
+默认执行十一套回归：`NodeEditor`、`Settings`、`Share`、`Endpoint`、`Xray`、`Singbox`、`Runtime`、`HistoricalApp`、`AioDns`、`Mihomo`、`Dns`。构建及运行产物使用隔离目录，开始和结束时比对源码与相关核心文件的指纹。
 
 测试需要 .NET 8 Windows Desktop Runtime / targeting pack、已还原到本地缓存的 NuGet 依赖，以及 `Other/release` 下通过校验的核心文件。AioDNS 包含 Go race 测试，需要相应 Go / gcc 工具链和模块缓存。可在 PowerShell 内选择套件或跳过界面渲染检查：
 
@@ -126,7 +178,7 @@ powershell -NoProfile -ExecutionPolicy Bypass -File .\Tests\Run.ps1
 & .\Tests\Run.ps1 -Suite NodeEditor,Settings -SkipRender
 ```
 
-构建脚本另有独立回归，不包含在上述十套中：
+构建脚本另有独立回归，不包含在上述套件中：
 
 ```powershell
 powershell -NoProfile -ExecutionPolicy Bypass -File .\Other\build.regression.ps1
@@ -139,7 +191,18 @@ powershell -NoProfile -ExecutionPolicy Bypass -File .\Other\build.regression.ps1
 - 覆盖节点编辑、设置保存、分享及历史数据兼容、固定核心配置检查、回环认证 API、连接状态与生命周期。
 - SSR 的实际 TCP / UDP 回环转发验证使用 `aes-128-cfb + origin + plain`。其他支持项按单项配置检查覆盖，未验证全部组合的服务端互通。
 - 核心配置检查不能证明远端握手成功；认证 API 回归也不等同于所有真实 VPN / SSO 流程已验证。
+- 订阅 DNS 回归使用本机回环 UDP 应答器的固定答案，覆盖解析优先级、覆写开关、三个核心生成的配置和固定核心的配置检查；未使用真实订阅、远端 DNS 或真实路由。
 - 路由与驱动边界使用测试替身，未执行真实 Netfilter / WinTUN 路由、外部 SSR 节点或游戏流量验收。
+
+## 交付冒烟与发布
+
+交付前请按 [docs/发布与打包.md](docs/发布与打包.md) 执行。文档包含 AI 执行约定、构建和打包命令、自动检查范围以及需要在真实环境补齐的验收。
+
+```powershell
+powershell -NoProfile -ExecutionPolicy Bypass -File .\Tests\DeliverySmoke.ps1 -UseCache
+```
+
+统一入口串联发布构建、十一套回归、构建脚本回归、隔离 UI 冒烟、网络冒烟和归档校验；每次在 `artifacts/delivery-smoke` 下保存独立日志、截图、布局及 JSON 报告。网络冒烟包含全部节点类型 × 支持核心矩阵、三核心应用代理及 TUN 功能检查；缺少节点清单、管理员权限或系统驱动环境的格子明确记录为未执行，总体为部分验证。完整矩阵使用仓库外专用节点清单；真实 Process/TUN 实测须在可回滚管理员测试环境显式开启。退出码 `0` 表示自动阶段全部通过，`1` 表示失败，`2` 表示存在未执行阶段或网络项目。干净机启动、真实 DPI 和网络受限项仍需另行记录。
 
 ## Sponsor
 <a href="https://www.jetbrains.com/?from=Netch"><img src="jetbrains.svg" alt="JetBrains" width="200"/></a>
