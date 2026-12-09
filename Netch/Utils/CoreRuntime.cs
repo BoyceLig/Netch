@@ -66,7 +66,7 @@ public static class CoreRuntime
         if (result.ExitCode == 0)
             return;
         if (core == ECoreType.Mihomo)
-            throw new MessageException(i18N.Translate("Mihomo SSR configuration check failed. Check the cipher, protocol and obfuscation options."));
+            throw new MessageException(i18N.Translate("Mihomo proxy configuration check failed. Check the node type, endpoint and protocol options."));
 
         // Core diagnostics can echo passwords, private keys, URLs or certificates.
         // Only a restricted field name is safe to include in a user-facing error.

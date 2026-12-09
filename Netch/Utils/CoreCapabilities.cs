@@ -23,22 +23,29 @@ public static class CoreCapabilities
                 or EConfigType.SOCKS or EConfigType.HTTP or EConfigType.Trojan or EConfigType.Hysteria2
                 or EConfigType.WireGuard or EConfigType.Anytls or EConfigType.TUIC or EConfigType.Naive
                 or EConfigType.Snell or EConfigType.OpenVPN or EConfigType.OpenConnect,
-            ECoreType.Mihomo => protocol == EConfigType.ShadowsocksR,
+            ECoreType.Mihomo => protocol is EConfigType.VMess or EConfigType.Shadowsocks or EConfigType.SOCKS
+                or EConfigType.VLESS or EConfigType.Trojan or EConfigType.Hysteria2 or EConfigType.WireGuard
+                or EConfigType.HTTP or EConfigType.Anytls or EConfigType.TUIC
+                or EConfigType.Snell or EConfigType.ShadowsocksR or EConfigType.Mihomo,
             _ => false
         };
     }
 
     public static ECoreType Resolve(Server server)
     {
-        var core = server.Core == ECoreType.Auto
-            ? server.ConfigType switch
-            {
-                EConfigType.ShadowsocksR => ECoreType.Mihomo,
-                EConfigType.TUIC or EConfigType.Anytls or EConfigType.Naive or EConfigType.Snell
-                    or EConfigType.OpenVPN or EConfigType.OpenConnect => ECoreType.Singbox,
-                _ => ECoreType.Xray
-            }
-            : server.Core;
+        var core = server.Core;
+        if (core == ECoreType.Auto)
+        {
+            core = Global.Settings.DefaultCore;
+            if (!Supports(server.ConfigType, core))
+                core = server.ConfigType switch
+                {
+                    EConfigType.ShadowsocksR or EConfigType.Mihomo => ECoreType.Mihomo,
+                    EConfigType.TUIC or EConfigType.Anytls or EConfigType.Naive or EConfigType.Snell
+                        or EConfigType.OpenVPN or EConfigType.OpenConnect => ECoreType.Singbox,
+                    _ => ECoreType.Xray
+                };
+        }
         if (!Supports(server.ConfigType, core))
             throw new MessageException($"{server.ConfigType}: the selected core does not support this protocol.");
         return core;
@@ -67,12 +74,22 @@ public static class CoreCapabilities
 
     public static bool IsEndpoint(Server server, ECoreType core)
     {
-        return server.ConfigType is EConfigType.OpenVPN or EConfigType.OpenConnect ||
-            server.ConfigType == EConfigType.WireGuard && core == ECoreType.Singbox;
+        return core == ECoreType.Singbox &&
+               (server.ConfigType is EConfigType.OpenVPN or EConfigType.OpenConnect or EConfigType.WireGuard);
     }
 
     public static bool AllowsEmptyEndpoint(Server server, ECoreType core, CoreProfileOptions? options = null)
     {
+        if (core == ECoreType.Mihomo && server is MihomoServer mihomo)
+        {
+            var type = MihomoProxySupport.GetString(mihomo.Proxy, "type");
+            if (MihomoProxySupport.HasOptionalEndpoint(type) ||
+                type == "mieru" && !string.IsNullOrWhiteSpace(MihomoProxySupport.GetString(mihomo.Proxy, "port-range")))
+                return true;
+        }
+        if (core == ECoreType.Mihomo && server.ConfigType == EConfigType.Hysteria2 &&
+            !string.IsNullOrWhiteSpace(server.ProtoExtra?.Ports))
+            return true;
         if (IsEndpoint(server, core))
             return true;
         options ??= EffectiveOptions(server, core);
@@ -106,6 +123,10 @@ public static class CoreCapabilities
             core = ECoreType.Xray;
         if (protocol is not (EConfigType.VMess or EConfigType.VLESS or EConfigType.Trojan) || !Supports(protocol, core))
             return Array.Empty<string>();
+        if (core == ECoreType.Mihomo)
+            return protocol == EConfigType.Trojan
+                ? new[] { "tcp", "ws", "grpc", "httpupgrade" }
+                : new[] { "tcp", "ws", "http", "h2", "grpc", "httpupgrade" };
         if (core == ECoreType.Singbox)
             return new[] { "tcp", "ws", "httpupgrade", "h2", "quic", "grpc" };
         return protocol == EConfigType.VLESS ? Constants.XrayNetworks : Constants.XrayNetworks.Where(value => value != "xdrive").ToArray();
@@ -144,9 +165,13 @@ public static class CoreCapabilities
 
         if (core == ECoreType.Mihomo)
         {
-            if (server is not ShadowsocksRServer ssr)
-                throw new MessageException("Mihomo: a ShadowsocksR node is required.");
-            ShadowsocksRUtil.Validate(ssr);
+            if (server is ShadowsocksRServer ssr)
+            {
+                ShadowsocksRUtil.Validate(ssr);
+                return;
+            }
+            var proxy = MihomoConfigUtils.BuildProxy(server);
+            MihomoProxySupport.Validate(proxy);
             return;
         }
 
@@ -165,7 +190,7 @@ public static class CoreCapabilities
             if (new[] { options.Tls, options.Dial, options.Transport, options.Multiplex, options.Dns,
                     options.Quic, options.FinalMask, options.Outbound, options.Endpoint, options.Root }
                 .Any(group => group is { Count: > 0 }) || options.AdditionalOptions is { Count: > 0 })
-                throw new MessageException("Mihomo: configure SSR options in the node editor.");
+                throw new MessageException("Mihomo: configure per-proxy fields in the node editor or native single-proxy JSON.");
             return;
         }
         if (core is not ECoreType.Xray and not ECoreType.Singbox)
